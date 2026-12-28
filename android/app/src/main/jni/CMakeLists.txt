@@ -6,7 +6,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(RL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../..")
-set(SDL2_SRC "/home/davi/.local/opt/android-tools/SDL2-2.30.11")
+if(DEFINED ENV{SDL2_DIR} AND NOT "$ENV{SDL2_DIR}" STREQUAL "")
+    set(SDL2_SRC "$ENV{SDL2_DIR}")
+else()
+    set(SDL2_SRC "$ENV{HOME}/.local/opt/android-tools/SDL2-2.30.11")
+endif()
 
 # Build SDL2 shared library for Android
 set(SDL_SHARED ON CACHE BOOL "" FORCE)

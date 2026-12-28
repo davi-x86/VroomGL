@@ -39,7 +39,8 @@ android {
 
     sourceSets {
         main {
-            java.srcDirs += ['/home/davi/.local/opt/android-tools/SDL2-2.30.11/android-project/app/src/main/java']
+            def sdl2Dir = System.getenv('SDL2_DIR') ?: "${System.getProperty('user.home')}/.local/opt/android-tools/SDL2-2.30.11"
+            java.srcDirs += ["${sdl2Dir}/android-project/app/src/main/java"]
         }
     }
 
