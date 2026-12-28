@@ -1,0 +1,36 @@
+# Build directories
+/build/
+/build-*/
+/dist/
+
+# Local backups and packaged uploads
+/backups/
+*.tar.gz
+*.tar.xz
+*.zip
+
+# Runtime user data
+/replays/
+/settings.cfg
+/season.cfg
+*.rldata
+*.rlpk.xz
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# ML training checkpoints (large .pt files; compact .bin policies are kept)
+*.pt
+*.pth
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+*.swp
+*.swo
+*~

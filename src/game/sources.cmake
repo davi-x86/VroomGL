@@ -1,0 +1,11 @@
+set(RL_GAME_SOURCES
+    src/game/kickoffs.cpp
+    src/game/match_stats.cpp
+    src/game/training_packs.cpp
+    src/game/soccar_mode.cpp
+    src/game/heatseeker_mode.cpp
+    src/game/rumble_mode.cpp
+    src/game/season_mode.cpp
+    src/game/player_data_recorder.cpp
+    src/game/match_manager.cpp
+)

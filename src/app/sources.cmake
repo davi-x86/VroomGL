@@ -1,0 +1,19 @@
+set(RL_PLATFORM_SOURCES
+    src/render/gl_loader.cpp
+    src/render/shader.cpp
+    src/render/obj_loader.cpp
+    src/render/mesh_gen.cpp
+    src/render/decal_manager.cpp
+    src/render/particles.cpp
+    src/render/camera.cpp
+    src/render/game_feel.cpp
+    src/render/renderer.cpp
+    src/audio/synth_audio.cpp
+    src/input/input_manager.cpp
+    src/ui/bitmap_font.cpp
+    src/ui/sdf_ui.cpp
+    src/ui/procedural_art.cpp
+    src/ui/menu_hud.cpp
+    src/app/application.cpp
+    src/app/main.cpp
+)

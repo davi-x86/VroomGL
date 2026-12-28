@@ -1,0 +1,9 @@
+set(RL_PHYSICS_SOURCES
+    src/physics/arena.cpp
+    src/physics/boost_pads.cpp
+    src/physics/ball_physics.cpp
+    src/physics/car_physics.cpp
+    src/physics/collision.cpp
+    src/physics/replay_buffer.cpp
+    src/physics/physics_world.cpp
+)

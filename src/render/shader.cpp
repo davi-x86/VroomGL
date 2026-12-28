@@ -1,0 +1,196 @@
+#include "render/shader.hpp"
+
+#include <cstdio>
+#include <utility>
+
+namespace rl {
+
+namespace {
+GLuint CompileStage(GLenum stage, const char* src, std::string* out_error) {
+    GLuint shader = gl::CreateShader(stage);
+    if (!shader) {
+        if (out_error) {
+            *out_error = "glCreateShader returned 0";
+        }
+        return 0;
+    }
+    gl::ShaderSource(shader, 1, &src, nullptr);
+    gl::CompileShader(shader);
+
+    GLint status = GL_FALSE;
+    gl::GetShaderiv(shader, GL_COMPILE_STATUS, &status);
+    if (status != GL_TRUE) {
+        GLint log_len = 0;
+        gl::GetShaderiv(shader, GL_INFO_LOG_LENGTH, &log_len);
+        std::string log(static_cast<size_t>(log_len > 1 ? log_len : 1), '\0');
+        if (log_len > 1) {
+            gl::GetShaderInfoLog(shader, log_len, nullptr, log.data());
+        }
+        if (out_error) {
+            *out_error = std::string(stage == GL_VERTEX_SHADER ? "Vertex" : "Fragment") +
+                         " shader compile failed: " + log;
+        }
+        gl::DeleteShader(shader);
+        return 0;
+    }
+    return shader;
+}
+} // namespace
+
+Shader::~Shader() {
+    Destroy();
+}
+
+Shader::Shader(Shader&& other) noexcept
+    : program_(other.program_), uniform_cache_(std::move(other.uniform_cache_)) {
+    other.program_ = 0;
+}
+
+Shader& Shader::operator=(Shader&& other) noexcept {
+    if (this != &other) {
+        Destroy();
+        program_ = other.program_;
+        uniform_cache_ = std::move(other.uniform_cache_);
+        other.program_ = 0;
+    }
+    return *this;
+}
+
+bool Shader::CompileFromSource(const char* vert_src, const char* frag_src, std::string* out_error) {
+    Destroy();
+    if (!gl::IsLoaded()) {
+        if (out_error) {
+            *out_error = "OpenGL functions not loaded";
+        }
+        return false;
+    }
+
+    GLuint vs = CompileStage(GL_VERTEX_SHADER, vert_src, out_error);
+    if (!vs) {
+        return false;
+    }
+    GLuint fs = CompileStage(GL_FRAGMENT_SHADER, frag_src, out_error);
+    if (!fs) {
+        gl::DeleteShader(vs);
+        return false;
+    }
+
+    GLuint prog = gl::CreateProgram();
+    if (!prog) {
+        gl::DeleteShader(vs);
+        gl::DeleteShader(fs);
+        if (out_error) {
+            *out_error = "glCreateProgram returned 0";
+        }
+        return false;
+    }
+
+    gl::AttachShader(prog, vs);
+    gl::AttachShader(prog, fs);
+    gl::LinkProgram(prog);
+
+    gl::DeleteShader(vs);
+    gl::DeleteShader(fs);
+
+    GLint linked = GL_FALSE;
+    gl::GetProgramiv(prog, GL_LINK_STATUS, &linked);
+    if (linked != GL_TRUE) {
+        GLint log_len = 0;
+        gl::GetProgramiv(prog, GL_INFO_LOG_LENGTH, &log_len);
+        std::string log(static_cast<size_t>(log_len > 1 ? log_len : 1), '\0');
+        if (log_len > 1) {
+            gl::GetProgramInfoLog(prog, log_len, nullptr, log.data());
+        }
+        if (out_error) {
+            *out_error = "Program link failed: " + log;
+        }
+        gl::DeleteProgram(prog);
+        return false;
+    }
+
+    program_ = prog;
+    uniform_cache_.clear();
+    return true;
+}
+
+void Shader::Destroy() noexcept {
+    if (program_ != 0 && gl::IsLoaded() && gl::DeleteProgram) {
+        gl::DeleteProgram(program_);
+    }
+    program_ = 0;
+    uniform_cache_.clear();
+}
+
+void Shader::Use() const noexcept {
+    if (program_ != 0) {
+        gl::UseProgram(program_);
+    }
+}
+
+GLint Shader::GetUniformLoc(const char* name) const {
+    if (program_ == 0 || !name) {
+        return -1;
+    }
+    auto it = uniform_cache_.find(name);
+    if (it != uniform_cache_.end()) {
+        return it->second;
+    }
+    GLint loc = gl::GetUniformLocation(program_, name);
+    uniform_cache_.emplace(name, loc);
+    return loc;
+}
+
+void Shader::SetInt(const char* name, int value) const {
+    GLint loc = GetUniformLoc(name);
+    if (loc >= 0) {
+        gl::Uniform1i(loc, value);
+    }
+}
+
+void Shader::SetFloat(const char* name, float value) const {
+    GLint loc = GetUniformLoc(name);
+    if (loc >= 0) {
+        gl::Uniform1f(loc, value);
+    }
+}
+
+void Shader::SetVec2(const char* name, float x, float y) const {
+    GLint loc = GetUniformLoc(name);
+    if (loc >= 0) {
+        gl::Uniform2f(loc, x, y);
+    }
+}
+
+void Shader::SetVec3(const char* name, const Vec3& v) const {
+    SetVec3(name, v.x, v.y, v.z);
+}
+
+void Shader::SetVec3(const char* name, float x, float y, float z) const {
+    GLint loc = GetUniformLoc(name);
+    if (loc >= 0) {
+        gl::Uniform3f(loc, x, y, z);
+    }
+}
+
+void Shader::SetVec4(const char* name, float x, float y, float z, float w) const {
+    GLint loc = GetUniformLoc(name);
+    if (loc >= 0) {
+        gl::Uniform4f(loc, x, y, z, w);
+    }
+}
+
+void Shader::SetMat3(const char* name, const float* col_major_9) const {
+    GLint loc = GetUniformLoc(name);
+    if (loc >= 0 && col_major_9) {
+        gl::UniformMatrix3fv(loc, 1, GL_FALSE, col_major_9);
+    }
+}
+
+void Shader::SetMat4(const char* name, const float* col_major_16) const {
+    GLint loc = GetUniformLoc(name);
+    if (loc >= 0 && col_major_16) {
+        gl::UniformMatrix4fv(loc, 1, GL_FALSE, col_major_16);
+    }
+}
+
+} // namespace rl
