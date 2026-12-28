@@ -1619,12 +1619,17 @@ int Application::Run() {
             match_state, &renderer_.Decals(), frame_dt_f, &audio_, &season_, &lan_);
 #if defined(__ANDROID__)
         input_.SetTouchWindowSize(win_w_, win_h_);
+        const bool p1_needs_touch =
+            is_lan_client_view ? !input_.HasController()
+                               : (active_players >= 2u
+                                      ? (input_.ConnectedControllerCount() < static_cast<int>(active_players))
+                                      : !input_.HasController());
         const bool show_touch_controls =
             !menu_hud_.IsMenuOpen() &&
             !menu_hud_.IsLoading() &&
             match_state.phase != MatchPhase::MainMenu &&
             match_state.phase != MatchPhase::MatchOver &&
-            !input_.HasController();
+            p1_needs_touch;
         input_.SetTouchControlsEnabled(show_touch_controls);
         if (show_touch_controls) {
             menu_hud_.DrawTouchControls(font_, win_w_, win_h_, input_.GetTouchOverlayState(),
