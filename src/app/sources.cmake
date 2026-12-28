@@ -10,6 +10,7 @@ set(RL_PLATFORM_SOURCES
     src/render/renderer.cpp
     src/audio/synth_audio.cpp
     src/input/input_manager.cpp
+    src/net/lan_session.cpp
     src/ui/bitmap_font.cpp
     src/ui/sdf_ui.cpp
     src/ui/procedural_art.cpp

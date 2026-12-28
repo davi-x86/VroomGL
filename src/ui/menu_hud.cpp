@@ -451,6 +451,11 @@ void MenuHud::OpenSeasonHub() noexcept {
     selected_row_ = 0;
 }
 
+void MenuHud::OpenLanLobby() noexcept {
+    screen_ = MenuScreen::LanLobby;
+    selected_row_ = 0;
+}
+
 void MenuHud::OpenPreMatchCarBuilder(uint8_t num_players,
                                      LocalTeamSplit split,
                                      uint8_t team_size,
@@ -724,6 +729,7 @@ void MenuHud::HandleBackPressed(bool in_active_match) noexcept {
     case MenuScreen::PlaySetup:
     case MenuScreen::LocalPartySetup:
     case MenuScreen::ArcadeHub:
+    case MenuScreen::LanLobby:
         screen_ = MenuScreen::PlayHub;
         selected_row_ = 0;
         break;
@@ -794,7 +800,8 @@ MenuAction MenuHud::UpdateAndDrawMenu(BitmapFont& font,
                                       const DecalManager* decals,
                                       float dt,
                                       SynthAudio* audio,
-                                      SeasonState* season) {
+                                      SeasonState* season,
+                                      LanSession* lan) {
     ui_audio_ = audio;
     active_controller_type_ = input.ActiveControllerType();
     const float clamped_dt = std::clamp(dt, 0.0f, 0.1f);
@@ -824,6 +831,9 @@ MenuAction MenuHud::UpdateAndDrawMenu(BitmapFont& font,
         break;
     case MenuScreen::SeasonHub:
         act = HandleSeasonHubMenu(font, win_w, win_h, input, settings, season);
+        break;
+    case MenuScreen::LanLobby:
+        act = HandleLanLobbyMenu(font, win_w, win_h, input, settings, lan);
         break;
     case MenuScreen::TrainingHub:
         act = HandleTrainingHubMenu(font, win_w, win_h, input, settings, decals);
@@ -1954,25 +1964,26 @@ MenuAction MenuHud::HandlePlayHubMenu(BitmapFont& font, int win_w, int win_h,
 
     DrawScreenScrim(font, w, h, 0.58f);
 
-    // 2x3 arcade tile grid: 0..5 = cards, 6 = BACK TO MAIN MENU
-    selected_row_ = std::clamp(selected_row_, 0, 6);
+    // 2x3 arcade tile grid: 0..5 = cards, 6 = BACK TO MAIN MENU, 7 = LAN CO-OP (WI-FI)
+    selected_row_ = std::clamp(selected_row_, 0, 7);
     if (selected_row_ < 6) {
         int col = selected_row_ % 3;
         int row = selected_row_ / 3;
         if (left_edge) col = (col + 2) % 3;
         if (right_edge) col = (col + 1) % 3;
         if (up_edge) {
-            if (row == 0) selected_row_ = 6;
+            if (row == 0) selected_row_ = (col == 2) ? 7 : 6;
             else selected_row_ = col;
         } else if (down_edge) {
-            if (row == 1) selected_row_ = 6;
+            if (row == 1) selected_row_ = (col == 2) ? 7 : 6;
             else selected_row_ = 3 + col;
         } else if (left_edge || right_edge) {
             selected_row_ = row * 3 + col;
         }
     } else {
-        if (up_edge) selected_row_ = 3;
-        if (down_edge) selected_row_ = 0;
+        if (left_edge || right_edge) selected_row_ = (selected_row_ == 6) ? 7 : 6;
+        if (up_edge) selected_row_ = (selected_row_ == 7) ? 5 : 3;
+        if (down_edge) selected_row_ = (selected_row_ == 7) ? 2 : 0;
     }
 
     const auto card_rects = ComputePlayHubCardRects(win_w, win_h);
@@ -2159,7 +2170,7 @@ MenuAction MenuHud::HandlePlayHubMenu(BitmapFont& font, int win_w, int win_h,
         }
     }
 
-    // 6: BACK TO MAIN MENU
+    // 6: BACK TO MAIN MENU  &  7: LAN CO-OP (WI-FI)
     {
         const float grid_bot = card_rects[5].y + card_rects[5].h;
         const float back_y = std::min(h - kFooterHeight - 48.0f, grid_bot + 16.0f);
@@ -2177,6 +2188,29 @@ MenuAction MenuHud::HandlePlayHubMenu(BitmapFont& font, int win_w, int win_h,
             PlayUiSfx(UiSound::Back);
             screen_ = MenuScreen::MainHome;
             selected_row_ = 0;
+            leave = true;
+        }
+
+        const float lan_w = std::min(320.0f, gw - 268.0f);
+        Rect rl{gx + gw - lan_w, back_y, lan_w, 38.0f};
+        if (mouse_moved && rl.Contains(mx, my)) selected_row_ = 7;
+        const bool lan_active = (selected_row_ == 7);
+        const float lan_pulse = 0.5f + 0.5f * std::sin(anim_time_ * 4.2f);
+        sdf_ui_.DrawChamferBox(rl.x, rl.y, rl.w, rl.h, 8.0f, kSkewRow,
+                               {lan_active ? 0.12f : 0.06f, lan_active ? 0.44f : 0.22f, lan_active ? 0.56f : 0.32f, 0.96f},
+                               {0.04f, 0.14f, 0.22f, 0.96f},
+                               {0.20f, 0.94f, 0.76f, lan_active ? 1.0f : 0.74f},
+                               lan_active ? 2.0f : 1.4f, lan_active ? (8.0f + 3.0f * lan_pulse) : 2.5f);
+        font.DrawTextCentered(rl.x + rl.w * 0.5f, rl.y + 12.0f, 1.42f, "LAN CO-OP  //  WI-FI", 0.94f, 1.0f, 0.98f, 1.0f);
+        if (!leave &&
+            ((clicked && rl.Contains(static_cast<float>(click_x), static_cast<float>(click_y))) ||
+             (lan_active && confirm_edge))) {
+            PlayUiSfx(UiSound::Select);
+            settings.local_team_split = LocalTeamSplit::Coop;
+            if (settings.last_team_size < 2u) settings.last_team_size = 2u;
+            OpenLanLobby();
+            ret_act = MenuAction::SettingsChanged;
+            leave = true;
         }
     }
 
@@ -6394,6 +6428,485 @@ bool MenuHud::DrawHud(BitmapFont& font,
 
     sdf_ui_.EndFrame(&font);
     return skip_replay_clicked;
+}
+
+MenuAction MenuHud::HandleLanLobbyMenu(BitmapFont& font, int win_w, int win_h,
+                                       InputManager& input, UserSettings& settings,
+                                       LanSession* lan) {
+    const float w = static_cast<float>(win_w);
+    const float h = static_cast<float>(win_h);
+
+    int click_x = 0, click_y = 0;
+    const bool clicked = input.ConsumeLeftClick(click_x, click_y);
+    const float mx = static_cast<float>(input.MouseX());
+    const float my = static_cast<float>(input.MouseY());
+    const bool mouse_moved = (std::fabs(mx - last_mx_) > 1.0f || std::fabs(my - last_my_) > 1.0f);
+    const bool left_edge = input.ConsumeMenuLeft();
+    const bool right_edge = input.ConsumeMenuRight();
+    const bool confirm_edge = input.ConsumeMenuConfirm();
+
+    DrawScreenScrim(font, w, h, 0.62f);
+
+    // Ensure LAN socket matches active tab (Host vs Join/Discovery)
+    if (lan) {
+        if (!lan_tab_join_ && !lan->IsHosting()) {
+            (void)lan->StartHost(LanSession::kDefaultGamePort);
+        } else if (lan_tab_join_ && !lan->IsClient()) {
+            (void)lan->StartClientDiscovery();
+        }
+    }
+
+    const float margin_x = SafeMarginX(w);
+    const float total_w = std::clamp(w - margin_x * 2.0f, 600.0f, 1020.0f);
+    const float gx = (w - total_w) * 0.5f;
+
+    char ip_badge[64]{};
+    if (lan) {
+        std::snprintf(ip_badge, sizeof(ip_badge), "IP: %s:%u",
+                      lan->LocalIpString(), static_cast<unsigned>(lan->GamePort()));
+    } else {
+        std::snprintf(ip_badge, sizeof(ip_badge), "WI-FI LAN");
+    }
+    DrawUnifiedHeaderBar(sdf_ui_, font, gx, 22.0f, total_w, "LAN CO-OP",
+                         "PC + ANDROID WI-FI MULTIPLAYER  //  AUTO-DISCOVERY",
+                         0.20f, 0.94f, 0.76f, ip_badge, ProceduralArt::VectorIcon::Controller);
+
+    const float pulse = 0.5f + 0.5f * std::sin(anim_time_ * 4.5f);
+    const float tab_y = 90.0f;
+    const float tab_h = 36.0f;
+    const float tab_gap = 14.0f;
+    const float tab_w = (total_w - tab_gap) * 0.5f;
+
+    // Top Mode Tabs: [HOST GAME] | [JOIN GAME (WI-FI)]
+    Rect host_tab{gx, tab_y, tab_w, tab_h};
+    Rect join_tab{gx + tab_w + tab_gap, tab_y, tab_w, tab_h};
+
+    auto draw_tab = [&](const Rect& tr, const char* lbl, bool sel, float ar, float ag, float ab) {
+        sdf_ui_.DrawChamferBox(tr.x, tr.y, tr.w, tr.h, 8.0f, kSkewRow,
+                               {sel ? (0.08f + ar * 0.24f) : 0.05f,
+                                sel ? (0.12f + ag * 0.24f) : 0.09f,
+                                sel ? (0.18f + ab * 0.24f) : 0.15f, 0.95f},
+                               {0.03f, 0.05f, 0.10f, 0.95f},
+                               {ar, ag, ab, sel ? 1.0f : 0.36f},
+                               sel ? 1.8f : 1.0f, sel ? 6.0f : 0.0f);
+        font.DrawTextCentered(tr.x + tr.w * 0.5f, tr.y + 11.0f, 1.38f, lbl,
+                              sel ? 1.0f : 0.72f, sel ? 1.0f : 0.80f, sel ? 1.0f : 0.88f, 1.0f);
+    };
+    draw_tab(host_tab, "HOST LAN GAME", !lan_tab_join_, 0.20f, 0.94f, 0.76f);
+    draw_tab(join_tab, "JOIN LAN GAME",  lan_tab_join_, 0.22f, 0.76f, 1.00f);
+
+    if (clicked && host_tab.Contains(static_cast<float>(click_x), static_cast<float>(click_y)) && lan_tab_join_) {
+        PlayUiSfx(UiSound::Toggle);
+        lan_tab_join_ = false;
+        selected_row_ = 0;
+        if (lan) (void)lan->StartHost(LanSession::kDefaultGamePort);
+    } else if (clicked && join_tab.Contains(static_cast<float>(click_x), static_cast<float>(click_y)) && !lan_tab_join_) {
+        PlayUiSfx(UiSound::Toggle);
+        lan_tab_join_ = true;
+        selected_row_ = 0;
+        if (lan) (void)lan->StartClientDiscovery();
+    }
+
+    const float py = tab_y + tab_h + 12.0f;
+    const float ph = std::max(300.0f, (h - kFooterHeight - 12.0f) - py);
+    MenuAction action = MenuAction::None;
+
+    if (!lan_tab_join_) {
+        // ==================== HOST TAB ====================
+        const uint8_t total_p = lan ? lan->HostTotalPlayers() : 1u;
+        const uint8_t min_ts = (settings.local_team_split == LocalTeamSplit::Coop)
+                                   ? std::clamp<uint8_t>(total_p, 1u, 3u)
+                                   : std::clamp<uint8_t>(static_cast<uint8_t>((total_p + 1u) / 2u), 1u, 3u);
+        if (settings.last_team_size < min_ts) {
+            settings.last_team_size = min_ts;
+        }
+
+        // Rows: 0=Teams(Co-op/Versus), 1=Mode, 2=TeamSize, 3=Difficulty, 4=Arena, 5=START LAN MATCH, 6=BACK
+        constexpr int kHostRows = 7;
+        selected_row_ = std::clamp(selected_row_, 0, kHostRows - 1);
+        if (input.ConsumeMenuUp()) selected_row_ = (selected_row_ + kHostRows - 1) % kHostRows;
+        if (input.ConsumeMenuDown()) selected_row_ = (selected_row_ + 1) % kHostRows;
+
+        const bool split_cols = (total_w >= 700.0f);
+        const float col_gap = 18.0f;
+        const float lw = split_cols ? (total_w * 0.56f) : total_w;
+        DrawGlassPanel(sdf_ui_, gx, py, lw, ph, 0.20f, 0.94f, 0.76f, 0.93f, 0.0f, 14.0f);
+
+        const float back_h = 34.0f;
+        const float cta_h = 44.0f;
+        const float back_y = py + ph - back_h - 12.0f;
+        const float cta_y = back_y - cta_h - 10.0f;
+        const float row_y0 = py + 16.0f;
+        const float row_gap = 8.0f;
+        const float avail_h = std::max(140.0f, (cta_y - 12.0f) - row_y0);
+        const float row_h = std::clamp((avail_h - 4.0f * row_gap) / 5.0f, 28.0f, 44.0f);
+
+        auto draw_sel = [&](int idx, const char* label, const char* value, const Vec3& col) -> int {
+            Rect r{gx + 18.0f, row_y0 + static_cast<float>(idx) * (row_h + row_gap), lw - 36.0f, row_h};
+            if (mouse_moved && r.Contains(mx, my)) selected_row_ = idx;
+            const bool active = (selected_row_ == idx);
+            sdf_ui_.DrawChamferBox(r.x, r.y, r.w, r.h, 7.0f, kSkewRow,
+                                   {active ? 0.12f : 0.06f, active ? 0.22f : 0.10f, active ? 0.34f : 0.17f, 0.94f},
+                                   {0.03f, 0.06f, 0.11f, 0.94f},
+                                   {col.x, col.y, col.z, active ? 0.96f : 0.36f},
+                                   active ? 1.5f : 1.0f, active ? (7.0f + 2.5f * pulse) : 0.0f);
+            const float sc = (row_h < 34.0f) ? 1.15f : 1.32f;
+            const float ty = r.y + (r.h - 8.0f * sc) * 0.5f;
+            font.DrawText(r.x + 14.0f, ty, sc, label, 0.86f, 0.91f, 0.97f, 1.0f);
+            char vbuf[64]{};
+            std::snprintf(vbuf, sizeof(vbuf), "< %s >", value);
+            const float vsc = FitTextScale(vbuf, r.w * 0.56f, sc, 0.85f);
+            const float vw = BitmapFont::MeasureWidth(vbuf, vsc);
+            font.DrawText(r.x + r.w - vw - 14.0f, ty, vsc, vbuf, col.x, col.y, col.z, 1.0f);
+            int delta = 0;
+            if (active && right_edge) delta = 1;
+            if (active && left_edge) delta = -1;
+            if (clicked && r.Contains(static_cast<float>(click_x), static_cast<float>(click_y))) {
+                delta = (static_cast<float>(click_x) < r.x + r.w * 0.5f) ? -1 : 1;
+            } else if (active && confirm_edge) {
+                delta = 1;
+            }
+            return delta;
+        };
+
+        // 0: Teams (CO-OP / VERSUS)
+        if (draw_sel(0, "TEAMS", LocalTeamSplitName(settings.local_team_split), {0.20f, 0.94f, 0.76f}) != 0) {
+            settings.local_team_split = (settings.local_team_split == LocalTeamSplit::Coop)
+                                            ? LocalTeamSplit::Versus
+                                            : LocalTeamSplit::Coop;
+            PlayUiSfx(UiSound::Toggle);
+            action = MenuAction::SettingsChanged;
+        }
+        // 1: Mode
+        {
+            const int d = draw_sel(1, "MODE", ModeName(settings.last_mode), {0.24f, 0.82f, 1.00f});
+            if (d != 0) {
+                static constexpr std::array<GameMode, 4> kModes = {{
+                    GameMode::Soccar, GameMode::Rumble, GameMode::Heatseeker, GameMode::BeachBall
+                }};
+                int cur = 0;
+                for (int i = 0; i < 4; ++i) if (kModes[static_cast<size_t>(i)] == settings.last_mode) cur = i;
+                settings.last_mode = kModes[static_cast<size_t>((cur + d + 4) % 4)];
+                PlayUiSfx(UiSound::Toggle);
+                action = MenuAction::SettingsChanged;
+            }
+        }
+        // 2: Team Size
+        {
+            char ts_buf[16]{};
+            std::snprintf(ts_buf, sizeof(ts_buf), "%uv%u",
+                          static_cast<unsigned>(settings.last_team_size),
+                          static_cast<unsigned>(settings.last_team_size));
+            const int d = draw_sel(2, "TEAM SIZE", ts_buf, {0.42f, 0.92f, 0.56f});
+            if (d != 0) {
+                int ts = static_cast<int>(settings.last_team_size) + d;
+                if (ts > 3) ts = static_cast<int>(min_ts);
+                if (ts < static_cast<int>(min_ts)) ts = 3;
+                settings.last_team_size = static_cast<uint8_t>(ts);
+                PlayUiSfx(UiSound::Toggle);
+                action = MenuAction::SettingsChanged;
+            }
+        }
+        // 3: Bot Difficulty
+        {
+            const int d = draw_sel(3, "BOTS", DifficultyName(settings.last_difficulty), {1.00f, 0.78f, 0.24f});
+            if (d != 0) {
+                constexpr int kNumDiff = 9;
+                int nd = (static_cast<int>(settings.last_difficulty) + d + kNumDiff) % kNumDiff;
+                settings.last_difficulty = static_cast<BotDifficulty>(nd);
+                PlayUiSfx(UiSound::Toggle);
+                action = MenuAction::SettingsChanged;
+            }
+        }
+        // 4: Arena
+        {
+            const int d = draw_sel(4, "ARENA", cosmetics::ArenaThemeName(settings.arena_theme), {0.72f, 0.64f, 1.00f});
+            if (d != 0) {
+                const int n_themes = static_cast<int>(cosmetics::NUM_ARENA_THEMES);
+                int nt = (static_cast<int>(settings.arena_theme) + d + n_themes) % n_themes;
+                settings.arena_theme = static_cast<ArenaTheme>(nt);
+                PlayUiSfx(UiSound::Toggle);
+                action = MenuAction::SettingsChanged;
+            }
+        }
+
+        // 5: START LAN MATCH CTA
+        {
+            Rect r{gx + 18.0f, cta_y, lw - 36.0f, cta_h};
+            if (mouse_moved && r.Contains(mx, my)) selected_row_ = 5;
+            const bool active = (selected_row_ == 5);
+            sdf_ui_.DrawChamferBox(r.x, r.y, r.w, r.h, 9.0f, kSkewRow,
+                                   {active ? 0.14f : 0.08f, active ? 0.74f : 0.50f, active ? 0.44f : 0.30f, 0.97f},
+                                   {0.05f, 0.34f, 0.20f, 0.97f},
+                                   {0.46f, 1.00f, 0.78f, active ? 1.0f : 0.80f},
+                                   2.0f, active ? (10.0f + 4.0f * pulse) : 3.0f);
+            char cta_lbl[48]{};
+            std::snprintf(cta_lbl, sizeof(cta_lbl), "START LAN MATCH (%uP)", static_cast<unsigned>(total_p));
+            font.DrawTextCentered(r.x + r.w * 0.5f, r.y + (cta_h - 15.0f) * 0.5f, 1.80f, cta_lbl, 1.0f, 1.0f, 1.0f, 1.0f);
+            if ((clicked && r.Contains(static_cast<float>(click_x), static_cast<float>(click_y))) ||
+                (active && confirm_edge)) {
+                PlayUiSfx(UiSound::Select);
+                action = MenuAction::StartLanMatch;
+            }
+        }
+
+        // 6: BACK TO PLAY HUB
+        {
+            Rect r{gx + 18.0f, back_y, lw - 36.0f, back_h};
+            if (mouse_moved && r.Contains(mx, my)) selected_row_ = 6;
+            const bool active = (selected_row_ == 6);
+            sdf_ui_.DrawChamferBox(r.x, r.y, r.w, r.h, 7.0f, kSkewRow,
+                                   {active ? 0.22f : 0.09f, active ? 0.34f : 0.14f, active ? 0.50f : 0.24f, 0.94f},
+                                   {0.05f, 0.08f, 0.14f, 0.94f},
+                                   {0.50f, 0.72f, 0.96f, active ? 0.96f : 0.50f}, 1.4f, active ? 6.0f : 0.0f);
+            font.DrawTextCentered(r.x + r.w * 0.5f, r.y + (back_h - 11.0f) * 0.5f, 1.35f, "< STOP HOSTING & BACK", 0.95f, 0.97f, 1.0f, 1.0f);
+            if (action != MenuAction::StartLanMatch &&
+                ((clicked && r.Contains(static_cast<float>(click_x), static_cast<float>(click_y))) ||
+                 (active && confirm_edge))) {
+                PlayUiSfx(UiSound::Back);
+                if (lan) lan->Disconnect();
+                screen_ = MenuScreen::PlayHub;
+                selected_row_ = 7;
+                action = MenuAction::LanDisconnect;
+            }
+        }
+
+        // Right column: Live Connected Squad Roster
+        if (split_cols) {
+            const float rx = gx + lw + col_gap;
+            const float rw = total_w - lw - col_gap;
+            DrawGlassPanel(sdf_ui_, rx, py, rw, ph, 0.24f, 0.80f, 1.00f, 0.92f, 0.0f, 14.0f);
+
+            char hdr[48]{};
+            std::snprintf(hdr, sizeof(hdr), "LOBBY PLAYERS (%u / 4)", static_cast<unsigned>(total_p));
+            font.DrawText(rx + 18.0f, py + 16.0f, 1.42f, hdr, 0.96f, 0.99f, 1.0f, 1.0f);
+            font.DrawText(rx + 18.0f, py + 38.0f, 0.96f,
+                          "SHARE YOUR IP OR JOIN AUTOMATICALLY ON WI-FI",
+                          0.58f, 0.82f, 0.96f, 0.92f);
+
+            const float sy0 = py + 66.0f;
+            const float slot_h = 46.0f;
+            const float slot_gap = 10.0f;
+            for (int p = 0; p < 4; ++p) {
+                const float sy = sy0 + static_cast<float>(p) * (slot_h + slot_gap);
+                const bool occupied = (p == 0) || (lan && lan->RemotePeers()[static_cast<size_t>(p - 1)].connected);
+                const bool is_blue = (settings.local_team_split == LocalTeamSplit::Coop)
+                                         ? (p < static_cast<int>(settings.last_team_size))
+                                         : ((p % 2) == 0);
+                const float tr = is_blue ? 0.18f : 1.00f;
+                const float tg = is_blue ? 0.72f : 0.56f;
+                const float tb = is_blue ? 1.00f : 0.14f;
+                sdf_ui_.DrawChamferBox(rx + 16.0f, sy, rw - 32.0f, slot_h, 7.0f, kSkewRow,
+                                       {occupied ? (0.06f + tr * 0.12f) : 0.04f,
+                                        occupied ? (0.09f + tg * 0.12f) : 0.06f,
+                                        occupied ? (0.14f + tb * 0.12f) : 0.10f, 0.92f},
+                                       {0.02f, 0.04f, 0.08f, 0.92f},
+                                       {tr, tg, tb, occupied ? 0.86f : 0.24f}, occupied ? 1.4f : 1.0f, 0.0f);
+                char line[64]{};
+                if (p == 0) {
+                    std::snprintf(line, sizeof(line), "P1  //  HOST (%s)", cosmetics::BodyName(settings.loadout.body));
+                } else if (occupied && lan) {
+                    const auto& peer = lan->RemotePeers()[static_cast<size_t>(p - 1)];
+                    std::snprintf(line, sizeof(line), "P%d  //  %s (%s)",
+                                  p + 1, peer.name.data(), cosmetics::BodyName(peer.loadout.body));
+                } else {
+                    std::snprintf(line, sizeof(line), "P%d  //  OPEN LAN SLOT", p + 1);
+                }
+                font.DrawText(rx + 28.0f, sy + 16.0f, 1.16f, line,
+                              occupied ? 0.98f : 0.48f, occupied ? 0.99f : 0.56f, occupied ? 1.0f : 0.66f, 1.0f);
+                if (occupied) {
+                    const char* ttag = is_blue ? "BLUE" : "ORANGE";
+                    const float tw = BitmapFont::MeasureWidth(ttag, 1.02f);
+                    font.DrawText(rx + rw - tw - 28.0f, sy + 17.0f, 1.02f, ttag, tr, tg, tb, 1.0f);
+                }
+            }
+
+            if (lan) {
+                font.DrawText(rx + 18.0f, py + ph - 32.0f, 0.98f, lan->StatusText(), 0.44f, 0.96f, 0.78f, 0.95f);
+            }
+        }
+    } else {
+        // ==================== JOIN TAB ====================
+        DrawGlassPanel(sdf_ui_, gx, py, total_w, ph, 0.22f, 0.76f, 1.00f, 0.93f, 0.0f, 14.0f);
+
+        const bool connected = (lan && lan->IsClientConnected());
+        if (connected) {
+            font.DrawTextCentered(gx + total_w * 0.5f, py + ph * 0.30f, 1.95f,
+                                  "CONNECTED TO LAN HOST!", 0.24f, 0.96f, 0.72f, 1.0f);
+            font.DrawTextCentered(gx + total_w * 0.5f, py + ph * 0.44f, 1.25f,
+                                  lan->StatusText(), 0.90f, 0.96f, 1.0f, 0.98f);
+            font.DrawTextCentered(gx + total_w * 0.5f, py + ph * 0.55f, 1.08f,
+                                  "MATCH WILL LAUNCH AUTOMATICALLY WHEN HOST STARTS",
+                                  0.62f, 0.84f, 0.98f, 0.94f);
+
+            Rect disc_r{gx + total_w * 0.5f - 150.0f, py + ph - 60.0f, 300.0f, 40.0f};
+            sdf_ui_.DrawChamferBox(disc_r.x, disc_r.y, disc_r.w, disc_r.h, 8.0f, kSkewRow,
+                                   {0.44f, 0.14f, 0.18f, 0.95f}, {0.20f, 0.06f, 0.09f, 0.95f},
+                                   {1.0f, 0.42f, 0.48f, 0.95f}, 1.6f, 6.0f);
+            font.DrawTextCentered(disc_r.x + disc_r.w * 0.5f, disc_r.y + 13.0f, 1.38f, "< DISCONNECT", 1.0f, 1.0f, 1.0f, 1.0f);
+            if ((clicked && disc_r.Contains(static_cast<float>(click_x), static_cast<float>(click_y))) || confirm_edge) {
+                PlayUiSfx(UiSound::Back);
+                lan->Disconnect();
+                (void)lan->StartClientDiscovery();
+            }
+        } else {
+            const size_t n_hosts = lan ? lan->DiscoveredHostCount() : 0u;
+            const int list_slots = static_cast<int>(std::min<size_t>(n_hosts, 4u));
+            // Rows: 0..list_slots-1 = discovered hosts, list_slots = Manual IP octet selector, list_slots+1 = Connect IP, list_slots+2 = Back
+            const int manual_row = list_slots;
+            const int connect_row = list_slots + 1;
+            const int back_row = list_slots + 2;
+            const int total_rows = back_row + 1;
+            selected_row_ = std::clamp(selected_row_, 0, total_rows - 1);
+            if (input.ConsumeMenuUp()) selected_row_ = (selected_row_ + total_rows - 1) % total_rows;
+            if (input.ConsumeMenuDown()) selected_row_ = (selected_row_ + 1) % total_rows;
+
+            char scan_hdr[80]{};
+            std::snprintf(scan_hdr, sizeof(scan_hdr), "DISCOVERED WI-FI GAMES (%zu FOUND)", n_hosts);
+            font.DrawText(gx + 22.0f, py + 16.0f, 1.36f, scan_hdr, 0.96f, 0.99f, 1.0f, 1.0f);
+
+            const float list_y0 = py + 46.0f;
+            const float host_h = 46.0f;
+            const float host_gap = 8.0f;
+
+            if (list_slots == 0) {
+                sdf_ui_.DrawChamferBox(gx + 22.0f, list_y0, total_w - 44.0f, 54.0f, 8.0f, kSkewRow,
+                                       {0.05f, 0.08f, 0.14f, 0.88f}, {0.03f, 0.05f, 0.10f, 0.88f},
+                                       {0.30f, 0.56f, 0.78f, 0.42f}, 1.1f, 0.0f);
+                font.DrawTextCentered(gx + total_w * 0.5f, list_y0 + 19.0f, 1.18f,
+                                      "SEARCHING LOCAL WI-FI... OPEN 'HOST LAN GAME' ON ANOTHER DEVICE",
+                                      0.66f, 0.84f, 0.98f, 0.95f);
+            } else {
+                const auto& hosts = lan->DiscoveredHosts();
+                for (int i = 0; i < list_slots; ++i) {
+                    const auto& dh = hosts[static_cast<size_t>(i)];
+                    Rect r{gx + 22.0f, list_y0 + static_cast<float>(i) * (host_h + host_gap), total_w - 44.0f, host_h};
+                    if (mouse_moved && r.Contains(mx, my)) selected_row_ = i;
+                    const bool active = (selected_row_ == i);
+                    sdf_ui_.DrawChamferBox(r.x, r.y, r.w, r.h, 8.0f, kSkewRow,
+                                           {active ? 0.12f : 0.06f, active ? 0.30f : 0.12f, active ? 0.44f : 0.20f, 0.95f},
+                                           {0.03f, 0.06f, 0.12f, 0.95f},
+                                           {0.22f, 0.88f, 1.00f, active ? 1.0f : 0.52f},
+                                           active ? 1.8f : 1.1f, active ? (8.0f + 3.0f * pulse) : 0.0f);
+                    char info[128]{};
+                    std::snprintf(info, sizeof(info), "%s  (%s:%u)  //  %s %uv%u %s",
+                                  dh.host_name.data(), dh.ip.data(), static_cast<unsigned>(dh.port),
+                                  ModeName(dh.mode), static_cast<unsigned>(dh.team_size), static_cast<unsigned>(dh.team_size),
+                                  LocalTeamSplitName(dh.team_split));
+                    font.DrawText(r.x + 16.0f, r.y + 15.0f, FitTextScale(info, r.w - 140.0f, 1.24f, 0.90f),
+                                  info, 1.0f, 1.0f, 1.0f, 1.0f);
+                    char join_tag[32]{};
+                    std::snprintf(join_tag, sizeof(join_tag), "%u/%u  JOIN >",
+                                  static_cast<unsigned>(dh.players_connected),
+                                  static_cast<unsigned>(dh.max_players));
+                    const float jw = BitmapFont::MeasureWidth(join_tag, 1.18f);
+                    font.DrawText(r.x + r.w - jw - 16.0f, r.y + 15.0f, 1.18f, join_tag, 0.24f, 0.96f, 0.74f, 1.0f);
+                    if ((clicked && r.Contains(static_cast<float>(click_x), static_cast<float>(click_y))) ||
+                        (active && confirm_edge)) {
+                        PlayUiSfx(UiSound::Select);
+                        (void)lan->ConnectToHost(dh.ip.data(), dh.port, settings.loadout);
+                    }
+                }
+            }
+
+            // Manual IP fallback controls (gamepad + touch friendly: select octet & +/-)
+            const float back_h = 34.0f;
+            const float conn_h = 40.0f;
+            const float man_h = 40.0f;
+            const float back_y = py + ph - back_h - 12.0f;
+            const float conn_y = back_y - conn_h - 10.0f;
+            const float man_y = conn_y - man_h - 10.0f;
+
+            {
+                Rect r{gx + 22.0f, man_y, total_w - 44.0f, man_h};
+                if (mouse_moved && r.Contains(mx, my)) selected_row_ = manual_row;
+                const bool active = (selected_row_ == manual_row);
+                sdf_ui_.DrawChamferBox(r.x, r.y, r.w, r.h, 7.0f, kSkewRow,
+                                       {active ? 0.11f : 0.05f, active ? 0.19f : 0.09f, active ? 0.30f : 0.15f, 0.93f},
+                                       {0.03f, 0.05f, 0.10f, 0.93f},
+                                       {0.56f, 0.80f, 1.00f, active ? 0.95f : 0.36f}, active ? 1.5f : 1.0f, 0.0f);
+                char ip_txt[64]{};
+                std::snprintf(ip_txt, sizeof(ip_txt), "DIRECT IP (OCTET %d):  %u.%u.%u.%u",
+                              lan_manual_octet_ + 1,
+                              static_cast<unsigned>(lan_manual_ip_[0]),
+                              static_cast<unsigned>(lan_manual_ip_[1]),
+                              static_cast<unsigned>(lan_manual_ip_[2]),
+                              static_cast<unsigned>(lan_manual_ip_[3]));
+                font.DrawText(r.x + 16.0f, r.y + 13.0f, 1.22f, ip_txt, 0.92f, 0.96f, 1.0f, 1.0f);
+                font.DrawText(r.x + r.w - 230.0f, r.y + 14.0f, 0.96f, "[L/R] +/-  [ENTER] NEXT OCTET", 0.60f, 0.82f, 0.96f, 0.92f);
+
+                if (active && left_edge) {
+                    lan_manual_ip_[static_cast<size_t>(lan_manual_octet_)] =
+                        static_cast<uint8_t>((static_cast<int>(lan_manual_ip_[static_cast<size_t>(lan_manual_octet_)]) + 255) % 256);
+                    PlayUiSfx(UiSound::Toggle);
+                } else if (active && right_edge) {
+                    lan_manual_ip_[static_cast<size_t>(lan_manual_octet_)] =
+                        static_cast<uint8_t>((static_cast<int>(lan_manual_ip_[static_cast<size_t>(lan_manual_octet_)]) + 1) % 256);
+                    PlayUiSfx(UiSound::Toggle);
+                } else if ((active && confirm_edge) ||
+                           (clicked && r.Contains(static_cast<float>(click_x), static_cast<float>(click_y)))) {
+                    lan_manual_octet_ = (lan_manual_octet_ + 1) % 4;
+                    PlayUiSfx(UiSound::Toggle);
+                }
+            }
+
+            {
+                Rect r{gx + 22.0f, conn_y, total_w - 44.0f, conn_h};
+                if (mouse_moved && r.Contains(mx, my)) selected_row_ = connect_row;
+                const bool active = (selected_row_ == connect_row);
+                sdf_ui_.DrawChamferBox(r.x, r.y, r.w, r.h, 8.0f, kSkewRow,
+                                       {active ? 0.14f : 0.08f, active ? 0.56f : 0.34f, active ? 0.72f : 0.48f, 0.96f},
+                                       {0.04f, 0.22f, 0.34f, 0.96f},
+                                       {0.34f, 0.90f, 1.00f, active ? 1.0f : 0.72f},
+                                       1.8f, active ? (8.0f + 3.0f * pulse) : 2.0f);
+                char btn_lbl[64]{};
+                std::snprintf(btn_lbl, sizeof(btn_lbl), "CONNECT TO %u.%u.%u.%u",
+                              static_cast<unsigned>(lan_manual_ip_[0]),
+                              static_cast<unsigned>(lan_manual_ip_[1]),
+                              static_cast<unsigned>(lan_manual_ip_[2]),
+                              static_cast<unsigned>(lan_manual_ip_[3]));
+                font.DrawTextCentered(r.x + r.w * 0.5f, r.y + 12.0f, 1.48f, btn_lbl, 1.0f, 1.0f, 1.0f, 1.0f);
+                if (lan && ((clicked && r.Contains(static_cast<float>(click_x), static_cast<float>(click_y))) ||
+                            (active && confirm_edge))) {
+                    char ip_str[32]{};
+                    std::snprintf(ip_str, sizeof(ip_str), "%u.%u.%u.%u",
+                                  static_cast<unsigned>(lan_manual_ip_[0]),
+                                  static_cast<unsigned>(lan_manual_ip_[1]),
+                                  static_cast<unsigned>(lan_manual_ip_[2]),
+                                  static_cast<unsigned>(lan_manual_ip_[3]));
+                    PlayUiSfx(UiSound::Select);
+                    (void)lan->ConnectToHost(ip_str, LanSession::kDefaultGamePort, settings.loadout);
+                }
+            }
+
+            {
+                Rect r{gx + 22.0f, back_y, total_w - 44.0f, back_h};
+                if (mouse_moved && r.Contains(mx, my)) selected_row_ = back_row;
+                const bool active = (selected_row_ == back_row);
+                sdf_ui_.DrawChamferBox(r.x, r.y, r.w, r.h, 7.0f, kSkewRow,
+                                       {active ? 0.22f : 0.09f, active ? 0.34f : 0.14f, active ? 0.50f : 0.24f, 0.94f},
+                                       {0.05f, 0.08f, 0.14f, 0.94f},
+                                       {0.50f, 0.72f, 0.96f, active ? 0.96f : 0.50f}, 1.4f, active ? 6.0f : 0.0f);
+                font.DrawTextCentered(r.x + r.w * 0.5f, r.y + (back_h - 11.0f) * 0.5f, 1.35f, "< BACK TO PLAY HUB", 0.95f, 0.97f, 1.0f, 1.0f);
+                if ((clicked && r.Contains(static_cast<float>(click_x), static_cast<float>(click_y))) ||
+                    (active && confirm_edge)) {
+                    PlayUiSfx(UiSound::Back);
+                    if (lan) lan->Disconnect();
+                    screen_ = MenuScreen::PlayHub;
+                    selected_row_ = 7;
+                    action = MenuAction::LanDisconnect;
+                }
+            }
+        }
+    }
+
+    sdf_ui_.Flush(nullptr);
+    font.Flush();
+    DrawFooterBar(font, w, h,
+                  lan_tab_join_
+                      ? "[TAP / ENTER] JOIN HOST   [LEFT/RIGHT] EDIT DIRECT IP   [ESC / B] BACK"
+                      : "[LEFT/RIGHT] CONFIGURE   [ENTER / A] START LAN MATCH   [ESC / B] BACK");
+    return action;
 }
 
 } // namespace rl
