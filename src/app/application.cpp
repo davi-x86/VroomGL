@@ -437,6 +437,9 @@ bool Application::Initialize(int width, int height) {
     sdl_initialized_ = true;
 
 #if defined(__ANDROID__)
+    // Prevent Android touch events from synthesizing left mouse clicks (which are bound to Boost!).
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);

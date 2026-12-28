@@ -868,7 +868,12 @@ CarInput InputManager::SamplePlayerInput(uint8_t player_idx,
         int num_keys = 0;
         const Uint8* key_state = SDL_GetKeyboardState(&num_keys);
         if (use_kb_p1) {
+#if defined(__ANDROID__)
+            // Do not read mouse-left-click Boost when touch controls are active on Android.
+            const Uint32 mouse_mask = touch_controls_enabled_ ? 0u : SDL_GetMouseState(nullptr, nullptr);
+#else
             const Uint32 mouse_mask = SDL_GetMouseState(nullptr, nullptr);
+#endif
             out = SampleKeyboardP1(bindings, key_state, num_keys, mouse_mask);
         } else {
             out = SampleKeyboardP2(key_state, num_keys);
