@@ -15,8 +15,8 @@ android {
         versionName '0.1.0'
 
         ndk {
-            // Galaxy Tab A 2017 (SM-T380/T385, Snapdragon 425) ships 32-bit armeabi-v7a Android
-            abiFilters 'armeabi-v7a'
+            // Universal ARM: armeabi-v7a (32-bit, e.g. Galaxy Tab A 2017) + arm64-v8a (modern 64-bit phones & Play Store)
+            abiFilters 'armeabi-v7a', 'arm64-v8a'
         }
 
         externalNativeBuild {
