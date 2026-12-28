@@ -672,8 +672,8 @@ void Renderer::RenderCarPreviewViewport(const CarLoadout& loadout,
     world_shader_.SetVec3("u_ambient_high", Vec3{0.42f, 0.48f, 0.56f});
 
     // 1. Sleek glowing showroom pedestal ring under the car
-    const Mat4 ring_model = Mat4::FromTranslationScale(Vec3{0.0f, 0.0f, 1.0f}, Vec3{96.0f, 96.0f, 1.0f});
-    DrawMeshTransform(indicator_ring_, ring_model, view_proj, team_col, team_col * 0.45f, 1.0f);
+    const Mat4 ring_model = Mat4::FromTranslationScale(Vec3{0.0f, 0.0f, 1.0f}, Vec3{82.0f, 82.0f, 1.0f});
+    DrawMeshTransform(indicator_ring_, ring_model, view_proj, team_col * 0.85f, team_col * 0.25f, 1.0f);
 
     // 2. Real 3D car body mesh with live decal, paint finish, primary & accent colors
     const size_t body_idx = static_cast<size_t>(loadout.body) % cosmetics::NUM_CAR_BODIES;
@@ -726,16 +726,16 @@ void Renderer::RenderCarPreviewViewport(const CarLoadout& loadout,
         DrawMeshTransform(toppers_[topper_idx], topper_model, view_proj, t_tint, t_emissive, 1.0f);
     }
 
-    // 5. Live glowing boost exhaust plume behind the car reflecting chosen BoostStyle
-    const float flame_pulse = 0.88f + 0.12f * std::sin(time_sec * 16.0f + phase_offset);
+    // 5. Subtle boost exhaust accent behind the car reflecting chosen BoostStyle
+    const float flame_pulse = 0.90f + 0.10f * std::sin(time_sec * 14.0f + phase_offset);
     const Mat4 flame_outer = Mat4::FromTranslationScale(
-        car_pos + Vec3{-64.0f, 0.0f, 14.0f},
-        Vec3{22.0f * flame_pulse, 8.5f, 8.5f});
+        car_pos + Vec3{-60.0f, 0.0f, 14.0f},
+        Vec3{14.0f * flame_pulse, 5.2f, 5.2f});
     const Mat4 flame_core = Mat4::FromTranslationScale(
-        car_pos + Vec3{-57.0f, 0.0f, 14.0f},
-        Vec3{12.0f * flame_pulse, 4.5f, 4.5f});
-    DrawMeshTransform(unit_sphere_, flame_outer, view_proj, boost_col, boost_col * 0.85f, 1.0f);
-    DrawMeshTransform(unit_sphere_, flame_core, view_proj, Vec3{1.0f, 1.0f, 1.0f}, boost_col * 0.65f, 1.0f);
+        car_pos + Vec3{-55.0f, 0.0f, 14.0f},
+        Vec3{7.5f * flame_pulse, 2.8f, 2.8f});
+    DrawMeshTransform(unit_sphere_, flame_outer, view_proj, boost_col, boost_col * 0.55f, 1.0f);
+    DrawMeshTransform(unit_sphere_, flame_core, view_proj, Vec3{0.92f, 0.96f, 1.0f}, boost_col * 0.45f, 1.0f);
 
     gl::Disable(GL_SCISSOR_TEST);
     gl::Disable(GL_DEPTH_TEST);

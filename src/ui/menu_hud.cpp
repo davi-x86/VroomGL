@@ -499,10 +499,10 @@ std::array<MenuHud::UiRect, 6> MenuHud::ComputePlayHubCardRects(int win_w, int w
     const float avail_bot = footer_top - back_h - 26.0f;
     const float avail_h = std::max(240.0f, avail_bot - avail_top);
 
-    const float gap_x = (gw < 760.0f) ? 12.0f : 16.0f;
-    const float gap_y = (avail_h < 300.0f) ? 12.0f : 16.0f;
+    const float gap_x = (gw < 760.0f) ? 16.0f : 26.0f;
+    const float gap_y = (avail_h < 300.0f) ? 14.0f : 22.0f;
     const float card_w = (gw - gap_x * 2.0f) / 3.0f;
-    const float card_h = std::clamp((avail_h - gap_y) * 0.5f, 114.0f, 196.0f);
+    const float card_h = std::clamp((avail_h - gap_y) * 0.5f, 114.0f, 168.0f);
     const float total_grid_h = card_h * 2.0f + gap_y;
     const float grid_y0 = avail_top + std::max(0.0f, (avail_h - total_grid_h) * 0.42f);
 
@@ -1160,10 +1160,9 @@ void MenuHud::DrawFooterBar(BitmapFont& font, float w, float h, const char* hint
 
 MenuAction MenuHud::HandleMainHomeMenu(BitmapFont& font, int win_w, int win_h,
                                        InputManager& input, UserSettings& settings,
-                                       const DecalManager* decals) {
+                                       const DecalManager* /*decals*/) {
     const float w = static_cast<float>(win_w);
     const float h = static_cast<float>(win_h);
-    (void)decals;
 
     constexpr int kNumItems = 6; // 0=PLAY, 1=GARAGE, 2=TRAINING, 3=OPTIONS, 4=CREDITS, 5=QUIT
     selected_row_ = std::clamp(selected_row_, 0, kNumItems - 1);
@@ -1413,7 +1412,7 @@ MenuAction MenuHud::HandleMainHomeMenu(BitmapFont& font, int win_w, int win_h,
 
 MenuAction MenuHud::HandleCreditsMenu(BitmapFont& font, int win_w, int win_h,
                                       InputManager& input, UserSettings& settings,
-                                      const DecalManager* decals) {
+                                      const DecalManager* /*decals*/) {
     const float w = static_cast<float>(win_w);
     const float h = static_cast<float>(win_h);
 
@@ -1425,7 +1424,6 @@ MenuAction MenuHud::HandleCreditsMenu(BitmapFont& font, int win_w, int win_h,
 
     DrawScreenScrim(font, w, h, 0.64f);
     (void)settings;
-    (void)decals;
 
     const float margin_x = SafeMarginX(w);
     const float pw = std::clamp(w - margin_x * 2.0f, 560.0f, 840.0f);
@@ -1524,7 +1522,7 @@ MenuAction MenuHud::HandleCreditsMenu(BitmapFont& font, int win_w, int win_h,
 
 MenuAction MenuHud::HandleTrainingHubMenu(BitmapFont& font, int win_w, int win_h,
                                           InputManager& input, UserSettings& settings,
-                                          const DecalManager* decals) {
+                                          const DecalManager* /*decals*/) {
     const float w = static_cast<float>(win_w);
     const float h = static_cast<float>(win_h);
 
@@ -1535,7 +1533,12 @@ MenuAction MenuHud::HandleTrainingHubMenu(BitmapFont& font, int win_w, int win_h
     const float my = static_cast<float>(input.MouseY());
     const bool mouse_moved = (std::fabs(mx - last_mx_) > 1.0f || std::fabs(my - last_my_) > 1.0f);
 
-    DrawMainTitleAndCarBadge(font, w, h, settings, decals, false, click_x, click_y, false, mx, my);
+    const float px = 34.0f;
+    const float pw = std::clamp(w * 0.42f, 430.0f, 540.0f);
+    DrawUnifiedHeaderBar(sdf_ui_, font, px, 22.0f, pw, "TRAINING",
+                         "SELECT A TRAINING PACK OR OPEN SANDBOX",
+                         0.18f, 0.90f, 0.60f, "4 DRILLS",
+                         ProceduralArt::VectorIcon::Trophy);
 
     constexpr int kNumRows = 5; // 0=FREE PLAY, 1=STRIKER, 2=GOALIE, 3=AERIAL, 4=BACK
     if (input.ConsumeMenuUp()) {
@@ -1545,15 +1548,10 @@ MenuAction MenuHud::HandleTrainingHubMenu(BitmapFont& font, int win_w, int win_h
         selected_row_ = (selected_row_ + 1) % kNumRows;
     }
 
-    const float px = 34.0f;
-    const float pw = std::clamp(w * 0.42f, 430.0f, 540.0f);
-    const float py = 110.0f + (1.0f - EaseOutCubic(screen_fade_)) * 12.0f;
-    const float ph = std::min(568.0f, h - kFooterHeight - 110.0f - 14.0f);
+    const float py = 92.0f + (1.0f - EaseOutCubic(screen_fade_)) * 12.0f;
+    const float ph = std::min(532.0f, h - kFooterHeight - 92.0f - 14.0f);
 
     DrawGlassPanel(sdf_ui_, px, py, pw, ph, 0.18f, 0.90f, 0.60f, 0.93f, 0.0f, 14.0f);
-
-    font.DrawText(px + 22.0f, py + 14.0f, 2.0f, "TRAINING", 0.96f, 0.99f, 1.0f, 1.0f);
-    font.DrawText(px + 22.0f, py + 39.0f, 1.02f, "SELECT A TRAINING PACK OR OPEN SANDBOX", 0.45f, 0.92f, 0.72f, 0.95f);
 
     struct PackCardInfo {
         const char* title;
@@ -1581,12 +1579,12 @@ MenuAction MenuHud::HandleTrainingHubMenu(BitmapFont& font, int win_w, int win_h
         {"AERIAL",    aerial_badge,  "POP-UPS, WING PASSES, REDIRECTS & DOUBLE TOUCH",  0.66f, 0.44f, 1.00f},
     }};
 
-    const float list_y0 = py + 62.0f;
-    const float back_h = 36.0f;
+    const float list_y0 = py + 18.0f;
+    const float back_h = 34.0f;
     const float back_y = py + ph - back_h - 12.0f;
     const float card_gap = (ph < 480.0f) ? 6.0f : 9.0f;
     const float avail_cards_h = std::max(220.0f, (back_y - 10.0f) - list_y0);
-    const float card_h = std::clamp((avail_cards_h - card_gap * 3.0f) / 4.0f, 54.0f, 96.0f);
+    const float card_h = std::clamp((avail_cards_h - card_gap * 3.0f) / 4.0f, 54.0f, 92.0f);
     const float icon_sz = std::clamp(card_h * 0.56f, 30.0f, 40.0f);
     const float pulse = 0.5f + 0.5f * std::sin(anim_time_ * 4.5f);
 
@@ -1681,10 +1679,9 @@ MenuAction MenuHud::HandleTrainingHubMenu(BitmapFont& font, int win_w, int win_h
 
 MenuAction MenuHud::HandleFreePlaySetupMenu(BitmapFont& font, int win_w, int win_h,
                                             InputManager& input, UserSettings& settings,
-                                            const DecalManager* decals) {
+                                            const DecalManager* /*decals*/) {
     const float w = static_cast<float>(win_w);
     const float h = static_cast<float>(win_h);
-    (void)decals;
 
     int click_x = 0, click_y = 0;
     const bool clicked = input.ConsumeLeftClick(click_x, click_y);
@@ -1940,7 +1937,7 @@ MenuAction MenuHud::HandleFreePlaySetupMenu(BitmapFont& font, int win_w, int win
 
 MenuAction MenuHud::HandlePlayHubMenu(BitmapFont& font, int win_w, int win_h,
                                       InputManager& input, UserSettings& settings,
-                                      const DecalManager* decals, const SeasonState* season) {
+                                      const DecalManager* /*decals*/, const SeasonState* season) {
     const float w = static_cast<float>(win_w);
     const float h = static_cast<float>(win_h);
 
@@ -1956,7 +1953,6 @@ MenuAction MenuHud::HandlePlayHubMenu(BitmapFont& font, int win_w, int win_h,
     const bool confirm_edge = input.ConsumeMenuConfirm();
 
     DrawScreenScrim(font, w, h, 0.58f);
-    (void)decals;
 
     // 2x3 arcade tile grid: 0..5 = cards, 6 = BACK TO MAIN MENU
     selected_row_ = std::clamp(selected_row_, 0, 6);
@@ -2041,28 +2037,37 @@ MenuAction MenuHud::HandlePlayHubMenu(BitmapFont& font, int win_w, int win_h,
             selected_row_ = i;
         }
         const bool active = (selected_row_ == i);
-        const float lift = (active ? -4.0f : 0.0f) + slide_y;
+        const float lift = (active ? -2.0f : 0.0f) + slide_y;
         const float ry = r.y + lift;
+        const float card_skew = 0.08f; // subtle ~4.6 deg slant so adjacent grid cards never overlap
+        const float card_cy = ry + r.h * 0.5f;
+        // Exact horizontal center shift of a horizontal slice at y=slice_cy inside the skewed card:
+        // SDF evaluates p.x += p.y * skew_x, so slice center sits at -dy * card_skew from card center.
+        auto skew_shift_x = [&](float slice_cy) -> float {
+            return -(slice_cy - card_cy) * card_skew;
+        };
 
         // Skewed chamfered SDF card plate
-        sdf_ui_.DrawChamferBox(r.x, ry, r.w, r.h, 12.0f, kSkewCard,
+        sdf_ui_.DrawChamferBox(r.x, ry, r.w, r.h, 12.0f, card_skew,
                                {active ? (0.07f + c.r * 0.20f) : 0.055f,
                                 active ? (0.10f + c.g * 0.20f) : 0.085f,
                                 active ? (0.16f + c.b * 0.22f) : 0.150f,
                                 active ? 0.97f : 0.91f},
                                {0.025f, 0.045f, 0.088f, active ? 0.97f : 0.91f},
                                {c.r, c.g, c.b, active ? 0.98f : 0.42f},
-                               active ? 2.0f : 1.2f, active ? (10.0f + 4.0f * pulse) : 0.0f);
-        // Top accent stripe
-        sdf_ui_.DrawChamferBox(r.x + 8.0f, ry, std::max(12.0f, r.w - 16.0f), active ? 5.0f : 3.5f, 2.0f, kSkewCard,
+                               active ? 2.0f : 1.2f, active ? (8.0f + 2.5f * pulse) : 0.0f);
+        // Top accent stripe aligned inside the skewed card top edge
+        const float stripe_h = active ? 4.5f : 3.5f;
+        const float stripe_shift = skew_shift_x(ry + stripe_h * 0.5f);
+        sdf_ui_.DrawChamferBox(r.x + 14.0f + stripe_shift, ry, std::max(12.0f, r.w - 28.0f), stripe_h, 2.0f, card_skew,
                                {c.r, c.g, c.b, active ? 1.0f : 0.72f},
                                {c.r * 0.8f, c.g * 0.8f, c.b * 0.8f, active ? 1.0f : 0.65f},
-                               {0.0f, 0.0f, 0.0f, 0.0f}, 0.0f, active ? 3.0f : 0.0f);
+                               {0.0f, 0.0f, 0.0f, 0.0f}, 0.0f, active ? 2.5f : 0.0f);
 
         // Top-left icon housing
-        const float ex = r.x + 34.0f;
         const float ey = ry + 34.0f;
-        sdf_ui_.DrawChamferBox(ex - 16.0f, ey - 16.0f, 32.0f, 32.0f, 6.0f, kSkewPill,
+        const float ex = r.x + 34.0f + skew_shift_x(ey);
+        sdf_ui_.DrawChamferBox(ex - 16.0f, ey - 16.0f, 32.0f, 32.0f, 6.0f, card_skew,
                                {0.04f, 0.08f, 0.15f, 0.94f}, {0.02f, 0.04f, 0.08f, 0.94f},
                                {c.r, c.g, c.b, 0.90f}, 1.3f, 2.0f);
         if (i == 0) {
@@ -2082,30 +2087,35 @@ MenuAction MenuHud::HandlePlayHubMenu(BitmapFont& font, int win_w, int win_h,
         // Top-right dynamic badge pill
         const float bsc = FitTextScale(c.badge, r.w - 92.0f, 0.96f, 0.76f);
         const float bw = BitmapFont::MeasureWidth(c.badge, bsc) + 20.0f;
-        const float bx = r.x + r.w - bw - 14.0f;
         const float by = ry + 22.0f;
-        sdf_ui_.DrawChamferBox(bx, by, bw, 22.0f, 6.0f, kSkewPill,
+        const float bx = r.x + r.w - bw - 14.0f + skew_shift_x(by + 11.0f);
+        sdf_ui_.DrawChamferBox(bx, by, bw, 22.0f, 6.0f, card_skew,
                                {0.05f, 0.09f, 0.16f, 0.94f}, {0.03f, 0.05f, 0.10f, 0.94f},
                                {c.r, c.g, c.b, 0.86f}, 1.1f, 2.0f);
         font.DrawTextCentered(bx + bw * 0.5f, by + 6.5f, bsc, c.badge, c.r, c.g, c.b, 1.0f);
 
         // Bold title + concise 1-line description
         const float title_y = ry + std::clamp(r.h * 0.44f, 56.0f, 78.0f);
-        const float title_sc = FitTextScale(c.title, r.w - 34.0f, active ? 1.85f : 1.72f, 1.25f);
-        font.DrawText(r.x + 18.0f, title_y, title_sc, c.title, 1.0f, 1.0f, 1.0f, 1.0f);
+        const float title_x = r.x + 18.0f + skew_shift_x(title_y + 10.0f);
+        const float title_sc = FitTextScale(c.title, r.w - 38.0f, active ? 1.85f : 1.72f, 1.25f);
+        font.DrawText(title_x, title_y, title_sc, c.title, 1.0f, 1.0f, 1.0f, 1.0f);
 
-        const float desc_sc = FitTextScale(c.desc, r.w - 34.0f, 0.98f, 0.76f);
-        font.DrawText(r.x + 18.0f, title_y + 26.0f, desc_sc, c.desc,
+        const float desc_y = title_y + 26.0f;
+        const float desc_x = r.x + 18.0f + skew_shift_x(desc_y + 6.0f);
+        const float desc_sc = FitTextScale(c.desc, r.w - 38.0f, 0.98f, 0.76f);
+        font.DrawText(desc_x, desc_y, desc_sc, c.desc,
                       active ? 0.92f : 0.70f, active ? 0.95f : 0.78f, active ? 1.0f : 0.88f, 0.95f);
 
         if (active && r.h >= 124.0f) {
-            const float strip_h = 24.0f;
-            const float strip_y = ry + r.h - strip_h;
-            sdf_ui_.DrawChamferBox(r.x + 4.0f, strip_y, r.w - 8.0f, strip_h - 2.0f, 5.0f, kSkewCard,
+            const float strip_h = 22.0f;
+            const float strip_y = ry + r.h - strip_h - 6.0f;
+            const float strip_cx = r.x + r.w * 0.5f + skew_shift_x(strip_y + strip_h * 0.5f);
+            const float strip_w = r.w - 32.0f;
+            sdf_ui_.DrawChamferBox(strip_cx - strip_w * 0.5f, strip_y, strip_w, strip_h, 5.0f, card_skew,
                                    {c.r * 0.25f, c.g * 0.25f, c.b * 0.25f, 0.92f},
                                    {c.r * 0.14f, c.g * 0.14f, c.b * 0.14f, 0.92f},
                                    {c.r, c.g, c.b, 0.45f}, 0.8f, 0.0f);
-            font.DrawTextCentered(r.x + r.w * 0.5f, strip_y + 7.5f, 0.96f, "SELECT  >", c.r, c.g, c.b, 1.0f);
+            font.DrawTextCentered(strip_cx, strip_y + 6.5f, 0.96f, "SELECT  >", c.r, c.g, c.b, 1.0f);
         }
 
         const bool trig = !leave &&
@@ -2231,21 +2241,21 @@ MenuAction MenuHud::HandleLocalPartyMenu(BitmapFont& font, int win_w, int win_h,
     const float col_gap = 20.0f;
     const float pw = show_preview ? (total_w * 0.54f) : total_w;
     const float py = 92.0f + (1.0f - EaseOutCubic(screen_fade_)) * 12.0f;
-    const float ph = std::min(show_more_options_ ? 556.0f : 444.0f, h - kFooterHeight - 92.0f - 16.0f);
+    const float ph = std::min(show_more_options_ ? 504.0f : 436.0f, h - kFooterHeight - 92.0f - 14.0f);
     DrawGlassPanel(sdf_ui_, gx, py, pw, ph, 1.00f, 0.76f, 0.18f, 0.93f, 0.0f, 14.0f);
 
     MenuAction action = MenuAction::None;
-    const float row_y0 = py + 20.0f;
-    const float back_h = 34.0f;
-    const float cta_h = 46.0f;
-    const float more_h = 32.0f;
-    const float back_y = py + ph - back_h - 14.0f;
-    const float cta_y = back_y - cta_h - 10.0f;
-    const float more_y = cta_y - more_h - 12.0f;
-    const float row_gap = show_more_options_ ? 6.0f : 12.0f;
-    const float avail_h = std::max(140.0f, (more_y - 12.0f) - row_y0);
+    const float row_y0 = py + (show_more_options_ ? 14.0f : 20.0f);
+    const float back_h = show_more_options_ ? 30.0f : 34.0f;
+    const float cta_h = show_more_options_ ? 40.0f : 46.0f;
+    const float more_h = show_more_options_ ? 28.0f : 32.0f;
+    const float back_y = py + ph - back_h - 12.0f;
+    const float cta_y = back_y - cta_h - (show_more_options_ ? 8.0f : 10.0f);
+    const float more_y = cta_y - more_h - (show_more_options_ ? 8.0f : 12.0f);
+    const float row_gap = show_more_options_ ? 5.0f : 12.0f;
+    const float avail_h = std::max(140.0f, (more_y - 10.0f) - row_y0);
     const float row_h = std::clamp((avail_h - static_cast<float>(num_opts - 1) * row_gap) / static_cast<float>(num_opts),
-                                   30.0f, 50.0f);
+                                   28.0f, 50.0f);
     const float pulse = 0.5f + 0.5f * std::sin(anim_time_ * 4.5f);
 
     auto draw_sel = [&](int idx, const char* label, const char* value, const Vec3& col) {
@@ -2385,7 +2395,7 @@ MenuAction MenuHud::HandleLocalPartyMenu(BitmapFont& font, int win_w, int win_h,
                                {active ? 0.12f : 0.06f, active ? 0.19f : 0.10f, active ? 0.28f : 0.16f, 0.92f},
                                {0.03f, 0.06f, 0.11f, 0.92f},
                                {0.56f, 0.72f, 0.88f, active ? 0.92f : 0.44f}, 1.2f, active ? 5.0f : 0.0f);
-        font.DrawTextCentered(r.x + r.w * 0.5f, r.y + 10.0f, 1.18f,
+        font.DrawTextCentered(r.x + r.w * 0.5f, r.y + (more_h - 10.0f) * 0.5f, 1.18f,
                               show_more_options_ ? "- LESS OPTIONS" : "+ MORE OPTIONS (LAYOUT, ARENA, BOTS)",
                               0.78f, 0.90f, 0.98f, 0.96f);
         if ((clicked && r.Contains(static_cast<float>(click_x), static_cast<float>(click_y))) ||
@@ -3018,7 +3028,7 @@ MenuAction MenuHud::HandleSeasonHubMenu(BitmapFont& font, int win_w, int win_h,
     if (input.ConsumeMenuUp() || left_edge) selected_row_ = (selected_row_ + kBtns - 1) % kBtns;
     if (input.ConsumeMenuDown() || right_edge) selected_row_ = (selected_row_ + 1) % kBtns;
 
-    std::snprintf(buf, sizeof(buf), "SEASON LEAGUE  //  %uv%u  (%s)",
+    std::snprintf(buf, sizeof(buf), "SEASON LEAGUE  //  %uv%u  //  %s",
                   static_cast<unsigned>(season->team_size), static_cast<unsigned>(season->team_size),
                   DifficultyName(season->difficulty));
     font.DrawText(px + 20.0f, py + 14.0f, 1.85f, buf, 0.98f, 0.99f, 1.0f, 1.0f);
@@ -4418,7 +4428,7 @@ MenuAction MenuHud::HandleGarageMenu(BitmapFont& font, int win_w, int win_h,
 
     DrawGlassPanel(sdf_ui_, px, py, panel_w, panel_h, ar, ag, ab, 0.92f, 0.0f, 14.0f);
 
-    ProceduralArt::DrawVectorIcon(font, ProceduralArt::VectorIcon::Trophy,
+    ProceduralArt::DrawVectorIcon(font, ProceduralArt::VectorIcon::Boost,
                                   px + 30.0f, py + 23.0f, 17.0f, ar, ag, ab, 0.98f);
     font.DrawTextCentered(px + panel_w * 0.5f, py + 13.0f, 2.00f, "GARAGE", 0.96f, 0.98f, 1.0f, 1.0f);
     font.DrawTextCentered(px + panel_w * 0.5f, py + 37.0f, 0.98f,
