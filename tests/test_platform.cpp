@@ -2206,4 +2206,116 @@ RL_TEST(Platform_DefaultResolutionScaleAndFboBypassBudget) {
     SDL_GL_DeleteContext(ctx);
     SDL_DestroyWindow(win);
     SDL_Quit();
+
+#include "net/lan_session.hpp"
+#include <thread>
+#include <chrono>
+
+RL_TEST(Platform_LanSessionLoopbackHandshakeAndSnapshotSync) {
+    // 1. Loadout pack/unpack round-trip
+    rl::CarLoadout lo{};
+    lo.body = rl::CarBodyId::Fennec;
+    lo.blue_primary_idx = 3;
+    lo.orange_primary_idx = 5;
+    lo.accent_idx = 2;
+    lo.finish = rl::PaintFinish::Anodized;
+    lo.wheels = rl::WheelStyle::CyberBlade;
+    lo.boost = rl::BoostStyle::DarkMatter;
+    lo.trail = rl::TrailStyle::NeonCyan;
+    lo.topper = rl::TopperStyle::Halo;
+    lo.goal_explosion = rl::GoalExplosionStyle::Supernova;
+    lo.decal_index = 2;
+    uint8_t packed[12]{};
+    rl::LanSession::PackLoadout(lo, packed);
+    const rl::CarLoadout un = rl::LanSession::UnpackLoadout(packed);
+    RL_ASSERT(un.body == lo.body);
+    RL_ASSERT_EQ(un.blue_primary_idx, lo.blue_primary_idx);
+    RL_ASSERT(un.wheels == lo.wheels);
+    RL_ASSERT(un.boost == lo.boost);
+    RL_ASSERT_EQ(un.decal_index, lo.decal_index);
+
+    // 2. Real UDP loopback Host <-> Client handshake, input & snapshot sync
+    rl::LanSession host;
+    rl::LanSession client;
+    constexpr uint16_t kTestPort = 27155;
+    RL_ASSERT(host.StartHost(kTestPort));
+    RL_ASSERT(client.ConnectToHost("127.0.0.1", kTestPort, lo));
+
+    rl::LanHostSettings hcfg{};
+    hcfg.mode = rl::GameMode::Soccar;
+    hcfg.team_size = 2;
+    hcfg.arena_theme = rl::ArenaTheme::FuturaGarden;
+    hcfg.team_split = rl::LocalTeamSplit::Coop;
+    hcfg.difficulty = rl::BotDifficulty::Gold;
+    hcfg.in_match = false;
+
+    for (int i = 0; i < 40 && !client.IsClientConnected(); ++i) {
+        host.UpdateHost(1.0f / 60.0f, hcfg, rl::CarLoadout{});
+        client.UpdateClient(1.0f / 60.0f, lo);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    RL_ASSERT(client.IsClientConnected());
+    RL_ASSERT_EQ(host.HostTotalPlayers(), static_cast<uint8_t>(2));
+    RL_ASSERT(host.GetGuestLoadout(1).body == rl::CarBodyId::Fennec);
+
+    // 3. Client -> Host input delivery
+    rl::CarInput cin{};
+    cin.throttle = 0.85f;
+    cin.steer = -0.5f;
+    cin.boost = true;
+    cin.jump = true;
+    client.SendClientInput(cin, true, lo);
+    for (int i = 0; i < 20; ++i) {
+        host.UpdateHost(1.0f / 60.0f, hcfg, rl::CarLoadout{});
+        if (host.GetGuestInput(1).boost) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    const rl::CarInput rx_in = host.GetGuestInput(1);
+    RL_ASSERT(rx_in.boost && rx_in.jump);
+    RL_ASSERT(std::fabs(rx_in.throttle - 0.85f) < 0.01f);
+    RL_ASSERT(std::fabs(rx_in.steer + 0.5f) < 0.01f);
+    RL_ASSERT(host.ConsumeGuestSkipReplay(1));
+
+    // 4. Host -> Client authoritative snapshot sync
+    hcfg.in_match = true;
+    rl::PhysicsSnapshot snap{};
+    snap.tick = 420;
+    snap.ball.pos = {120.0f, -340.0f, 150.0f};
+    snap.num_cars = 2;
+    snap.cars[0].id = 0; snap.cars[0].team = rl::Team::Blue; snap.cars[0].pos = {0.0f, -1000.0f, 17.0f}; snap.cars[0].boost = 66.0f;
+    snap.cars[1].id = 1; snap.cars[1].team = rl::Team::Blue; snap.cars[1].pos = {250.0f, -1200.0f, 17.0f}; snap.cars[1].boost = 88.5f;
+    snap.cars[1].is_boosting = true;
+    snap.boost_pad_active_mask = 0x15ULL;
+
+    rl::MatchState ms{};
+    ms.phase = rl::MatchPhase::ActivePlay;
+    ms.blue_score = 3;
+    ms.orange_score = 1;
+    ms.time_remaining = 185.5f;
+    ms.car_loadouts[1] = lo;
+
+    rl::MatchConfig mcfg{};
+    mcfg.mode = rl::GameMode::Soccar;
+    mcfg.team_size = 2;
+    mcfg.local_team_split = rl::LocalTeamSplit::Coop;
+    std::array<uint8_t, rl::cfg::MAX_LOCAL_PLAYERS> hids{0, 1, 2, 3};
+
+    host.BroadcastSnapshot(snap, ms, mcfg, rl::ArenaTheme::FuturaGarden, hids);
+    for (int i = 0; i < 20 && !client.HasClientSnapshot(); ++i) {
+        client.UpdateClient(1.0f / 60.0f, lo);
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    RL_ASSERT(client.HasClientSnapshot());
+    RL_ASSERT(client.IsClientInMatch());
+    RL_ASSERT_EQ(client.ClientAssignedCarId(), static_cast<uint8_t>(1));
+    RL_ASSERT_EQ(client.ClientMatchState().blue_score, 3);
+    RL_ASSERT_EQ(client.ClientMatchState().orange_score, 1);
+    const rl::PhysicsSnapshot csnap = client.GetInterpolatedClientSnapshot();
+    RL_ASSERT_EQ(csnap.num_cars, static_cast<uint8_t>(2));
+    RL_ASSERT(std::fabs(csnap.ball.pos.x - 120.0f) < 1.0f);
+    RL_ASSERT(std::fabs(csnap.cars[1].boost - 88.5f) < 0.6f);
+    RL_ASSERT(csnap.cars[1].is_boosting);
+
+    client.Disconnect();
+    host.Disconnect();
 }

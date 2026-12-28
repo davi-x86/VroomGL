@@ -5,6 +5,7 @@
 #include "core/types.hpp"
 #include "game/season_mode.hpp"
 #include "input/input_manager.hpp"
+#include "net/lan_session.hpp"
 #include "render/camera.hpp"
 #include "render/game_feel.hpp"
 #include "render/gl_loader.hpp"
@@ -59,6 +60,7 @@ private:
     void ApplySettings();
     void UpdateCursorLock() noexcept;
     void StartNewMatch();
+    void StartLanHostMatch();
     void StartSeasonMatch();
     void StartFreePlay();
     void StartTrainingPack(TrainingPackCategory cat);
@@ -88,6 +90,7 @@ private:
     SynthAudio audio_{};
     InputManager input_{};
     MenuHud menu_hud_{};
+    LanSession lan_{};
     std::unique_ptr<MatchManager> match_manager_;
     GameEventsTracker events_tracker_{};
     GameEvents frame_events_{};
@@ -102,6 +105,9 @@ private:
     std::string season_path_ = "season.cfg";
     SeasonState season_{};
     bool active_match_is_season_ = false;
+    bool active_match_is_lan_ = false;
+    float lan_snap_accum_ = 0.0f;
+    float lan_client_input_accum_ = 0.0f;
     bool season_result_recorded_ = false;
     uint8_t prev_training_shot_index_ = 0;
     float prev_training_shot_timer_ = 0.0f;

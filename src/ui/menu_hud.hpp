@@ -4,6 +4,7 @@
 #include "core/types.hpp"
 #include "game/season_mode.hpp"
 #include "input/input_manager.hpp"
+#include "net/lan_session.hpp"
 #include "render/camera.hpp"
 #include "render/decal_manager.hpp"
 #include "ui/bitmap_font.hpp"
@@ -32,7 +33,8 @@ enum class MenuScreen : uint8_t {
     LocalPartySetup = 11,
     ArcadeHub = 12,
     SeasonHub = 13,
-    PreMatchCarBuilder = 14
+    PreMatchCarBuilder = 14,
+    LanLobby = 15
 };
 
 enum class MenuAction : uint8_t {
@@ -55,7 +57,9 @@ enum class MenuAction : uint8_t {
     TrainingPrevShot = 16,
     TrainingRestartPack = 17,
     StartSeasonMatch = 18,
-    SeasonChanged = 19
+    SeasonChanged = 19,
+    StartLanMatch = 20,
+    LanDisconnect = 21
 };
 
 enum class MatchOverAction : uint8_t {
@@ -90,6 +94,7 @@ public:
     void OpenGarage(MenuScreen return_to = MenuScreen::MainHome) noexcept;
     void OpenPlayHub() noexcept;
     void OpenSeasonHub() noexcept;
+    void OpenLanLobby() noexcept;
     void StartLoadingScreen(ArenaTheme theme, GameMode mode, uint8_t team_size,
                             uint8_t local_players, bool is_season = false,
                             uint8_t season_round = 0) noexcept;
@@ -146,7 +151,8 @@ public:
                                  const DecalManager* decals = nullptr,
                                  float dt = 1.0f / 60.0f,
                                  SynthAudio* audio = nullptr,
-                                 SeasonState* season = nullptr);
+                                 SeasonState* season = nullptr,
+                                 LanSession* lan = nullptr);
 
     void DrawNameplates(BitmapFont& font,
                         int win_w, int win_h,
@@ -235,6 +241,9 @@ private:
     MenuAction HandleSeasonHubMenu(BitmapFont& font, int win_w, int win_h,
                                    InputManager& input, UserSettings& settings,
                                    SeasonState* season);
+    MenuAction HandleLanLobbyMenu(BitmapFont& font, int win_w, int win_h,
+                                  InputManager& input, UserSettings& settings,
+                                  LanSession* lan);
     MenuAction HandlePlaySetupMenu(BitmapFont& font, int win_w, int win_h,
                                    InputManager& input, UserSettings& settings);
     MenuAction HandleOptionsMenu(BitmapFont& font, int win_w, int win_h,
@@ -280,6 +289,9 @@ private:
     uint8_t season_draft_teams_ = 6;
     uint8_t season_draft_team_size_ = 2;
     uint8_t season_draft_players_ = 1;
+    bool lan_tab_join_ = false;
+    std::array<uint8_t, 4> lan_manual_ip_{192, 168, 1, 100};
+    int lan_manual_octet_ = 3;
     std::string garage_toast_;
     float garage_toast_timer_ = 0.0f;
     float anim_time_ = 0.0f;

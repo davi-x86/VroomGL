@@ -180,6 +180,9 @@ if(NOT RL_HEADLESS_ONLY)
                 -static-libstdc++
                 -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
             )
+            target_link_libraries(rl_platform PUBLIC ws2_32)
+        elseif(WIN32)
+            target_link_libraries(rl_platform PUBLIC ws2_32)
         endif()
     endif()
 

@@ -577,6 +577,7 @@ void Application::ApplySettings() {
 
 void Application::StartNewMatch() {
     active_match_is_season_ = false;
+    active_match_is_lan_ = false;
     season_result_recorded_ = false;
     MatchConfig cfg{};
     cfg.mode = settings_.last_mode;
@@ -618,8 +619,60 @@ void Application::StartNewMatch() {
     accumulator_ = 0.0;
 }
 
+void Application::StartLanHostMatch() {
+    active_match_is_season_ = false;
+    active_match_is_lan_ = true;
+    season_result_recorded_ = false;
+    lan_snap_accum_ = 0.0f;
+
+    const uint8_t total_p = std::clamp<uint8_t>(lan_.HostTotalPlayers(), 1u,
+                                                static_cast<uint8_t>(cfg::MAX_LOCAL_PLAYERS));
+    const uint8_t min_ts = (settings_.local_team_split == LocalTeamSplit::Coop)
+                               ? std::clamp<uint8_t>(total_p, 1u, 3u)
+                               : std::clamp<uint8_t>(static_cast<uint8_t>((total_p + 1u) / 2u), 1u, 3u);
+
+    MatchConfig cfg{};
+    cfg.mode = settings_.last_mode;
+    cfg.team_size = std::max(settings_.last_team_size, min_ts);
+    cfg.bot_difficulty = settings_.last_difficulty;
+    std::random_device rd;
+    const uint32_t entropy = static_cast<uint32_t>(SDL_GetPerformanceCounter()) ^
+                             static_cast<uint32_t>(SDL_GetTicks()) ^ rd();
+    cfg.random_seed = entropy ^ 0x4C414E31u;
+    cfg.human_team = Team::Blue; // Host + Co-op squad play Blue vs Orange Bots
+    cfg.match_duration_sec = cfg::SOCCAR_MATCH_SECONDS;
+    cfg.num_local_players = total_p;
+    cfg.local_team_split = settings_.local_team_split;
+
+    std::array<CarLoadout, cfg::MAX_LOCAL_PLAYERS> loadouts = settings_.player_loadouts;
+    loadouts[0] = settings_.loadout;
+    for (uint8_t s = 1u; s < total_p; ++s) {
+        loadouts[s] = lan_.GetGuestLoadout(s);
+    }
+
+    match_manager_->SetHumanControlled(true);
+    match_manager_->SetHumanLoadouts(loadouts);
+    match_manager_->StartMatch(cfg);
+    renderer_.Particles().Clear();
+    events_tracker_.Reset();
+    frame_events_ = GameEvents{};
+    game_feel_.Reset();
+    renderer_.SetCarVisualTilts({});
+
+    const PhysicsSnapshot snap = match_manager_->GetRenderSnapshot(1.0f);
+    cameras_[0].SetSettings(settings_.camera);
+    cameras_[0].SetBallCam(true);
+    const uint8_t cid = match_manager_->HumanCarId(0);
+    if (cid < snap.num_cars) {
+        cameras_[0].Reset(snap.cars[cid].pos, snap.cars[cid].orient, snap.ball.pos);
+    }
+    menu_hud_.CloseMenu();
+    accumulator_ = 0.0;
+}
+
 void Application::StartFreePlay() {
     active_match_is_season_ = false;
+    active_match_is_lan_ = false;
     season_result_recorded_ = false;
     MatchConfig cfg{};
     cfg.mode = GameMode::FreePlay;
@@ -839,9 +892,11 @@ int Application::Run() {
 
         // Handle edge-triggered toggles (independent ball cam per active local player)
         const uint8_t active_players = match_manager_->NumLocalPlayers();
+        const bool lan_client_active = lan_.IsClientInMatch() && lan_.HasClientSnapshot();
         const bool allow_cam_toggle = !menu_hud_.IsMenuOpen() && !menu_hud_.IsLoading();
         for (uint8_t p = 0; p < active_players && p < cfg::MAX_LOCAL_PLAYERS; ++p) {
-            if (input_.ConsumePlayerBallCamToggle(p, active_players) && allow_cam_toggle) {
+            const uint8_t eff_local = (lan_client_active || active_match_is_lan_) ? 1u : active_players;
+            if (input_.ConsumePlayerBallCamToggle(p, eff_local) && allow_cam_toggle) {
                 cameras_[p].ToggleBallCam();
             }
         }
@@ -849,9 +904,13 @@ int Application::Run() {
         const bool in_car_builder = (menu_hud_.CurrentScreen() == MenuScreen::PreMatchCarBuilder);
         const bool menu_back_edge = menu_hud_.IsMenuOpen() && !in_car_builder && input_.ConsumeMenuBack();
         if (input_.ConsumePauseToggle() || menu_back_edge) {
-            const MatchPhase phase = match_manager_->State().phase;
+            const MatchPhase phase = lan_client_active ? lan_.ClientMatchState().phase : match_manager_->State().phase;
             const MenuScreen prev_screen = menu_hud_.CurrentScreen();
             menu_hud_.HandleBackPressed(phase != MatchPhase::MainMenu);
+            if (prev_screen == MenuScreen::LanLobby && menu_hud_.CurrentScreen() != MenuScreen::LanLobby) {
+                lan_.Disconnect();
+                active_match_is_lan_ = false;
+            }
             if (menu_hud_.CurrentScreen() != prev_screen) {
                 if (prev_screen == MenuScreen::None && menu_hud_.CurrentScreen() == MenuScreen::PauseMenu) {
                     audio_.TriggerUiSelect();
@@ -861,15 +920,47 @@ int Application::Run() {
             }
         }
 
+        // Update LAN session (Host beacon/inputs or Client discovery/snapshots)
+        if (lan_.IsHosting()) {
+            LanHostSettings hcfg{};
+            hcfg.mode = settings_.last_mode;
+            hcfg.team_size = settings_.last_team_size;
+            hcfg.arena_theme = settings_.arena_theme;
+            hcfg.team_split = settings_.local_team_split;
+            hcfg.difficulty = settings_.last_difficulty;
+            hcfg.in_match = active_match_is_lan_ && (match_manager_->State().phase != MatchPhase::MainMenu);
+            lan_.UpdateHost(frame_dt_f, hcfg, settings_.loadout);
+        } else if (lan_.IsClient()) {
+            const bool was_in_match = lan_.IsClientInMatch();
+            lan_.UpdateClient(frame_dt_f, settings_.loadout);
+            if (lan_.IsClientInMatch() && !was_in_match) {
+                renderer_.SetArenaTheme(lan_.ClientArenaTheme());
+                renderer_.Particles().Clear();
+                cameras_[0].SetSettings(settings_.camera);
+                cameras_[0].SetBallCam(true);
+                menu_hud_.CloseMenu();
+            } else if (!lan_.IsClientConnected() && was_in_match) {
+                menu_hud_.OpenLanLobby();
+            }
+        }
+
         UpdateCursorLock();
 
-        // 2. Fixed 120 Hz simulation loop (paused when menu is open or in MainMenu)
+        // 2. Fixed 120 Hz simulation loop (paused when menu is open, MainMenu, or LAN Client)
         const MatchState& pre_state = match_manager_->State();
-        const GameMode cfg_mode = match_manager_->Config().mode;
+        const GameMode cfg_mode = lan_client_active ? lan_.ClientMatchConfig().mode : match_manager_->Config().mode;
         input_.SetScoreboardPadEnabled(cfg_mode != GameMode::FreePlay &&
                                        cfg_mode != GameMode::TrainingPack);
 
-        const bool sim_running = !menu_hud_.IsMenuOpen() && !menu_hud_.IsLoading() && (pre_state.phase != MatchPhase::MainMenu);
+        const bool sim_running = !lan_client_active && !menu_hud_.IsMenuOpen() && !menu_hud_.IsLoading() && (pre_state.phase != MatchPhase::MainMenu);
+        if (lan_client_active && !menu_hud_.IsMenuOpen() && !menu_hud_.IsLoading()) {
+            lan_client_input_accum_ += frame_dt_f;
+            if (lan_client_input_accum_ >= (1.0f / 60.0f) || skip_replay_edge) {
+                lan_client_input_accum_ = 0.0f;
+                const CarInput cin = input_.SamplePlayerInput(0u, 1u, settings_.bindings);
+                lan_.SendClientInput(cin, skip_replay_edge, settings_.loadout);
+            }
+        }
         if (sim_running && pre_state.phase == MatchPhase::ReplayPlayback &&
             last_phase_ == MatchPhase::ReplayPlayback) {
             if (skip_replay_edge) {
@@ -879,6 +970,16 @@ int Application::Run() {
                 }
             }
             for (uint8_t p = 1; p < active_players && p < cfg::MAX_LOCAL_PLAYERS; ++p) {
+                if (active_match_is_lan_ && lan_.IsHosting()) {
+                    if (lan_.ConsumeGuestSkipReplay(p)) {
+                        audio_.TriggerUiSelect();
+                        if (match_manager_->CastReplaySkipVote(p)) {
+                            accumulator_ = 0.0;
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 const auto pmenu = input_.ConsumePlayerMenuInput(p, active_players);
                 if (pmenu.confirm) {
                     audio_.TriggerUiSelect();
@@ -924,8 +1025,15 @@ int Application::Run() {
 
         std::array<CarInput, cfg::MAX_LOCAL_PLAYERS> human_inputs{};
         if (sim_running) {
-            for (uint8_t p = 0; p < active_players && p < cfg::MAX_LOCAL_PLAYERS; ++p) {
-                human_inputs[p] = input_.SamplePlayerInput(p, active_players, settings_.bindings);
+            if (active_match_is_lan_ && lan_.IsHosting()) {
+                human_inputs[0] = input_.SamplePlayerInput(0u, 1u, settings_.bindings);
+                for (uint8_t p = 1; p < active_players && p < cfg::MAX_LOCAL_PLAYERS; ++p) {
+                    human_inputs[p] = lan_.GetGuestInput(p);
+                }
+            } else {
+                for (uint8_t p = 0; p < active_players && p < cfg::MAX_LOCAL_PLAYERS; ++p) {
+                    human_inputs[p] = input_.SamplePlayerInput(p, active_players, settings_.bindings);
+                }
             }
         }
 
@@ -1067,9 +1175,37 @@ int Application::Run() {
         }
 
         // 3. Interpolated render snapshot & camera update
+        const bool is_lan_client_view = lan_.IsClientInMatch() && lan_.HasClientSnapshot();
         const float alpha = sim_running ? std::clamp(static_cast<float>(accumulator_ / cfg::DT), 0.0f, 1.0f) : 1.0f;
-        const PhysicsSnapshot render_snap = match_manager_->GetRenderSnapshot(alpha);
-        const MatchState& match_state = match_manager_->State();
+        const PhysicsSnapshot render_snap = is_lan_client_view
+                                                ? lan_.GetInterpolatedClientSnapshot()
+                                                : match_manager_->GetRenderSnapshot(alpha);
+        const MatchState& match_state = is_lan_client_view
+                                            ? lan_.ClientMatchState()
+                                            : match_manager_->State();
+        const MatchConfig& active_cfg = is_lan_client_view
+                                            ? lan_.ClientMatchConfig()
+                                            : match_manager_->Config();
+        const auto* active_boost_pads = is_lan_client_view
+                                            ? &lan_.ClientBoostPads()
+                                            : &match_manager_->World().GetBoostPads();
+
+        // Host broadcasts 60 Hz authoritative UDP snapshots to connected LAN guests
+        if (active_match_is_lan_ && lan_.IsHosting() && match_state.phase != MatchPhase::MainMenu) {
+            lan_snap_accum_ += frame_dt_f;
+            if (lan_snap_accum_ >= (1.0f / 60.0f)) {
+                lan_snap_accum_ = 0.0f;
+                std::array<uint8_t, cfg::MAX_LOCAL_PLAYERS> hids{0, 1, 2, 3};
+                for (uint8_t p = 0; p < active_players && p < cfg::MAX_LOCAL_PLAYERS; ++p) {
+                    hids[p] = match_manager_->HumanCarId(p);
+                }
+                lan_.BroadcastSnapshot(render_snap, match_state, match_manager_->Config(),
+                                       settings_.arena_theme, hids);
+            }
+        }
+        if (is_lan_client_view) {
+            renderer_.SetArenaTheme(lan_.ClientArenaTheme());
+        }
 
         const bool phase_changed = (match_state.phase != last_phase_);
         last_phase_ = match_state.phase;
@@ -1134,7 +1270,7 @@ int Application::Run() {
             font_.BeginFrame(win_w_, win_h_);
             const MenuAction menu_act = menu_hud_.UpdateAndDrawMenu(
                 font_, win_w_, win_h_, input_, settings_, match_manager_->Config(),
-                match_state, &renderer_.Decals(), frame_dt_f, &audio_, &season_);
+                match_state, &renderer_.Decals(), frame_dt_f, &audio_, &season_, &lan_);
             font_.EndFrame();
 
             // Render real rotating 3D car previews inside each player's Pre-Match Car Builder box
@@ -1160,6 +1296,14 @@ int Application::Run() {
             case MenuAction::StartSeasonMatch:
                 ApplySettings();
                 StartSeasonMatch();
+                break;
+            case MenuAction::StartLanMatch:
+                ApplySettings();
+                StartLanHostMatch();
+                break;
+            case MenuAction::LanDisconnect:
+                lan_.Disconnect();
+                active_match_is_lan_ = false;
                 break;
             case MenuAction::SeasonChanged:
                 SaveSeasonToDisk();
@@ -1231,9 +1375,11 @@ int Application::Run() {
             continue;
         }
 
-        const uint8_t render_hid = match_manager_->HumanCarId(0);
+        const uint8_t render_hid = is_lan_client_view ? lan_.ClientAssignedCarId() : match_manager_->HumanCarId(0);
         const bool is_match_over = (match_state.phase == MatchPhase::MatchOver);
         const bool use_splitscreen = (active_players >= 2u) &&
+                                     !active_match_is_lan_ &&
+                                     !is_lan_client_view &&
                                      (match_state.phase != MatchPhase::MainMenu) &&
                                      (match_state.phase != MatchPhase::ReplayPlayback) &&
                                      !is_match_over;
@@ -1378,7 +1524,20 @@ int Application::Run() {
             cameras_[0].Update(frame_dt_f, render_snap.cars[render_hid], render_snap.ball.pos);
         }
 
-        if (sim_running) {
+        if (sim_running || is_lan_client_view) {
+            if (is_lan_client_view && match_state.phase == MatchPhase::ActivePlay) {
+                for (uint8_t c = 0; c < render_snap.num_cars && c < cfg::MAX_CARS; ++c) {
+                    if (render_snap.cars[c].is_boosting || render_snap.cars[c].is_supersonic) {
+                        renderer_.Particles().EmitCarEffects(
+                            render_snap.cars[c], render_snap.cars[c].is_boosting, frame_dt_f,
+                            match_state.car_loadouts[c].boost, total_time_,
+                            match_state.car_loadouts[c].trail);
+                    }
+                }
+                const CarInput cin = input_.SamplePlayerInput(0u, 1u, settings_.bindings);
+                StepEvents dummy_ev{};
+                audio_.UpdateFromFrame(render_snap, match_state, dummy_ev, cin, render_hid);
+            }
             renderer_.Particles().Update(frame_dt_f);
         }
 
@@ -1412,7 +1571,7 @@ int Application::Run() {
             const PhysicsSnapshot& scene_snap = is_match_over ? podium_snap : render_snap;
             const MatchState& scene_ms = is_match_over ? podium_ms : match_state;
             renderer_.RenderScene(scene_snap, scene_ms, cameras_[0], total_time_,
-                                  &match_manager_->World().GetBoostPads());
+                                  active_boost_pads);
 
             // 5. Native-resolution 2D Nameplates, HUD & Menu Pass
             font_.BeginFrame(win_w_, win_h_);
@@ -1422,12 +1581,14 @@ int Application::Run() {
             menu_hud_.SetMatchOverSeasonMode(active_match_is_season_);
             const bool skip_clicked = menu_hud_.DrawHud(
                 font_, win_w_, win_h_, render_snap, match_state,
-                match_manager_->Config(), cameras_[0].IsBallCam(),
+                active_cfg, cameras_[0].IsBallCam(),
                 fps_smooth_, frame_ms_smooth_, render_hid, &input_, total_time_,
                 /*draw_local_car_hud=*/!is_match_over);
-            if (skip_clicked && sim_running && match_state.phase == MatchPhase::ReplayPlayback) {
+            if (skip_clicked && match_state.phase == MatchPhase::ReplayPlayback) {
                 audio_.TriggerUiSelect();
-                if (match_manager_->CastReplaySkipVote(0)) {
+                if (is_lan_client_view) {
+                    lan_.SendClientInput(CarInput{}, true, settings_.loadout);
+                } else if (sim_running && match_manager_->CastReplaySkipVote(0)) {
                     accumulator_ = 0.0;
                 }
             }
@@ -1454,8 +1615,8 @@ int Application::Run() {
         }
 
         const MenuAction menu_act = menu_hud_.UpdateAndDrawMenu(
-            font_, win_w_, win_h_, input_, settings_, match_manager_->Config(),
-            match_state, &renderer_.Decals(), frame_dt_f, &audio_, &season_);
+            font_, win_w_, win_h_, input_, settings_, active_cfg,
+            match_state, &renderer_.Decals(), frame_dt_f, &audio_, &season_, &lan_);
 #if defined(__ANDROID__)
         input_.SetTouchWindowSize(win_w_, win_h_);
         const bool show_touch_controls =
@@ -1501,6 +1662,16 @@ int Application::Run() {
             menu_hud_.StartLoadingScreen(settings_.arena_theme, GameMode::Soccar,
                                          season_.team_size, season_.local_players,
                                          true, static_cast<uint8_t>(season_.current_round + 1u));
+            break;
+        case MenuAction::StartLanMatch:
+            ApplySettings();
+            StartLanHostMatch();
+            menu_hud_.StartLoadingScreen(settings_.arena_theme, settings_.last_mode,
+                                         settings_.last_team_size, lan_.HostTotalPlayers());
+            break;
+        case MenuAction::LanDisconnect:
+            lan_.Disconnect();
+            active_match_is_lan_ = false;
             break;
         case MenuAction::SeasonChanged:
             SaveSeasonToDisk();
@@ -1560,6 +1731,8 @@ int Application::Run() {
             menu_hud_.CloseMenu();
             break;
         case MenuAction::ReturnToMainMenu:
+            lan_.Disconnect();
+            active_match_is_lan_ = false;
             match_manager_->ResetToMainMenu();
             renderer_.Particles().Clear();
             events_tracker_.Reset();
@@ -1619,6 +1792,7 @@ int Application::Run() {
 
 void Application::Shutdown() noexcept {
     running_ = false;
+    lan_.Disconnect();
     if (cursor_locked_ || !cursor_visible_ || sdl_initialized_) {
         SDL_SetRelativeMouseMode(SDL_FALSE);
         SDL_ShowCursor(SDL_ENABLE);

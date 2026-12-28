@@ -1,0 +1,149 @@
+name: Release Builds
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (used when triggered manually)'
+        required: false
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config libsdl2-dev libgl-dev libpng-dev
+
+      - name: Configure & Build
+        run: |
+          cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release -DRL_ENABLE_NATIVE_OPT=OFF
+          cmake --build build-linux -j$(nproc) --target rocketleague_clone
+
+      - name: Package Linux tar.gz
+        run: |
+          mkdir -p dist/vroomGL-linux-x64/artifacts
+          cp build-linux/rocketleague_clone dist/vroomGL-linux-x64/vroomGL
+          cp -r assets dist/vroomGL-linux-x64/
+          cp artifacts/rl_policy.bin dist/vroomGL-linux-x64/artifacts/
+          tar -czf vroomGL-linux-x64.tar.gz -C dist vroomGL-linux-x64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vroomGL-linux-x64
+          path: vroomGL-linux-x64.tar.gz
+
+  build-windows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 & tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64 cmake curl zip
+
+      - name: Fetch SDL2 MinGW SDK & Khronos headers
+        run: |
+          mkdir -p deps/khronos/GL
+          curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-devel-2.30.11-mingw.tar.gz -o /tmp/sdl2.tar.gz
+          tar -xzf /tmp/sdl2.tar.gz -C deps
+          curl -fsSL https://raw.githubusercontent.com/KhronosGroup/OpenGL-Registry/main/api/GL/glcorearb.h -o deps/khronos/GL/glcorearb.h
+          curl -fsSL https://raw.githubusercontent.com/KhronosGroup/EGL-Registry/main/api/KHR/khrplatform.h -o deps/khronos/KHR/khrplatform.h || true
+
+      - name: Configure & Build Windows x64
+        run: |
+          cmake -S . -B build-win64 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/toolchain-mingw64.cmake" \
+            -DRL_ENABLE_NATIVE_OPT=OFF \
+            -DRL_SDL2_ROOT="$PWD/deps/SDL2-2.30.11/x86_64-w64-mingw32" \
+            -DRL_KHRONOS_INCLUDE="$PWD/deps/khronos"
+          cmake --build build-win64 -j$(nproc) --target rocketleague_clone
+
+      - name: Package Windows ZIP
+        run: |
+          mkdir -p dist/vroomGL-win64/artifacts
+          cp build-win64/rocketleague_clone.exe dist/vroomGL-win64/vroomGL.exe
+          cp deps/SDL2-2.30.11/x86_64-w64-mingw32/bin/SDL2.dll dist/vroomGL-win64/
+          cp -r assets dist/vroomGL-win64/
+          cp artifacts/rl_policy.bin dist/vroomGL-win64/artifacts/
+          (cd dist && zip -r ../vroomGL-win64.zip vroomGL-win64)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vroomGL-win64
+          path: vroomGL-win64.zip
+
+  build-android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: port/android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK, NDK & CMake
+        uses: android-actions/setup-android@v4
+
+      - name: Install NDK 26.3.11579264 & CMake 3.22.1
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264" "cmake;3.22.1"
+
+      - name: Download SDL2 2.30.11 & Gradle 8.5
+        run: |
+          curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-2.30.11.tar.gz -o /tmp/sdl2.tar.gz
+          mkdir -p /tmp/sdl2
+          tar -xzf /tmp/sdl2.tar.gz -C /tmp/sdl2
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.5-bin.zip -o /tmp/gradle.zip
+          unzip -q /tmp/gradle.zip -d /tmp/gradle
+
+      - name: Prepare APK assets & build universal APK
+        env:
+          SDL2_DIR: /tmp/sdl2/SDL2-2.30.11
+        run: |
+          mkdir -p android/app/src/main/assets/artifacts
+          cp -r assets/fonts android/app/src/main/assets/fonts
+          cp -r assets/models android/app/src/main/assets/models
+          cp artifacts/rl_policy.bin android/app/src/main/assets/artifacts/rl_policy.bin
+          cd android
+          /tmp/gradle/gradle-8.5/bin/gradle assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../vroomGL-android-universal.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vroomGL-android-universal
+          path: vroomGL-android-universal.apk
+
+  release:
+    needs: [build-linux, build-windows, build-android]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          name: vroomGL ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          files: |
+            artifacts/vroomGL-linux-x64/vroomGL-linux-x64.tar.gz
+            artifacts/vroomGL-win64/vroomGL-win64.zip
+            artifacts/vroomGL-android-universal/vroomGL-android-universal.apk
