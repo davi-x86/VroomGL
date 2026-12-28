@@ -7,11 +7,13 @@ namespace rl {
 
 namespace {
 #if defined(__ANDROID__)
-std::string AdaptGlslForEs3(const char* src) {
+std::string AdaptGlslForEs3(GLenum /*stage*/, const char* src) {
     std::string s = src ? src : "";
     const std::string tag = "#version 330 core";
     const size_t pos = s.find(tag);
     if (pos != std::string::npos) {
+        // Use highp on ES 3.0 because arena world_pos reaches +-10,000 units,
+        // which overflows mediump float (max ~16,384) on Adreno 3xx/Mali and turns geometry black.
         s.replace(pos, tag.size(),
                   "#version 300 es\nprecision highp float;\nprecision highp int;\n");
     }
@@ -28,7 +30,7 @@ GLuint CompileStage(GLenum stage, const char* src, std::string* out_error) {
         return 0;
     }
 #if defined(__ANDROID__)
-    const std::string es_src = AdaptGlslForEs3(src);
+    const std::string es_src = AdaptGlslForEs3(stage, src);
     const char* ptr = es_src.c_str();
     gl::ShaderSource(shader, 1, &ptr, nullptr);
 #else

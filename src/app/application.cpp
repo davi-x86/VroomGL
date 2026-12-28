@@ -1423,25 +1423,32 @@ int Application::Run() {
                 const float cx = cx_n * wf;
                 const float cy = cy_n * hf;
                 const float rad = r_n * std::min(wf, hf);
-                const float a = down ? 0.56f : 0.24f;
-                font_.DrawRect(cx - rad, cy - rad, rad * 2.0f, rad * 2.0f, r, g, b, a);
-                font_.DrawTextCentered(cx, cy - 6.0f, 1.15f, lbl, 1.0f, 1.0f, 1.0f, down ? 1.0f : 0.85f);
+                const float outer_a = down ? 0.60f : 0.28f;
+                const float inner_a = down ? 0.42f : 0.14f;
+                const float pad = 3.0f;
+                font_.DrawRect(cx - rad - pad, cy - rad - pad, (rad + pad) * 2.0f, (rad + pad) * 2.0f, r, g, b, outer_a);
+                font_.DrawRect(cx - rad, cy - rad, rad * 2.0f, rad * 2.0f, 0.05f, 0.09f, 0.15f, inner_a);
+                font_.DrawTextCentered(cx, cy - 6.0f, 1.15f, lbl, 1.0f, 1.0f, 1.0f, down ? 1.0f : 0.88f);
             };
-            // Floating virtual thumbstick base & knob
+            // Floating virtual thumbstick base & knob (sleek bordered style)
             const float sox = ts.stick_origin_x * wf;
             const float soy = ts.stick_origin_y * hf;
-            const float srad = 0.105f * wf;
-            font_.DrawRect(sox - srad, soy - srad, srad * 2.0f, srad * 2.0f, 0.2f, 0.6f, 1.0f, ts.stick_active ? 0.22f : 0.12f);
+            const float srad = 0.095f * wf;
+            font_.DrawRect(sox - srad - 2.0f, soy - srad - 2.0f, (srad + 2.0f) * 2.0f, (srad + 2.0f) * 2.0f,
+                           0.24f, 0.72f, 1.0f, ts.stick_active ? 0.42f : 0.20f);
+            font_.DrawRect(sox - srad, soy - srad, srad * 2.0f, srad * 2.0f,
+                           0.04f, 0.08f, 0.14f, ts.stick_active ? 0.26f : 0.14f);
             const float kox = sox + ts.stick_x * srad * 0.72f;
             const float koy = soy + ts.stick_y * srad * 0.72f;
-            const float krad = srad * 0.38f;
-            font_.DrawRect(kox - krad, koy - krad, krad * 2.0f, krad * 2.0f, 0.85f, 0.94f, 1.0f, ts.stick_active ? 0.72f : 0.42f);
-            // Right action cluster + top corners
-            draw_btn(0.89f, 0.76f, 0.105f, "BOOST", ts.boost_down, 1.00f, 0.55f, 0.12f);
-            draw_btn(0.74f, 0.80f, 0.092f, "JUMP",  ts.jump_down,  0.18f, 0.78f, 1.00f);
-            draw_btn(0.84f, 0.56f, 0.080f, "SLIDE", ts.slide_down, 0.24f, 0.90f, 0.58f);
-            draw_btn(0.94f, 0.09f, 0.068f, "CAM",   ts.cam_down,   0.70f, 0.82f, 0.96f);
-            draw_btn(0.05f, 0.09f, 0.068f, "||",    ts.pause_down, 0.70f, 0.82f, 0.96f);
+            const float krad = srad * 0.34f;
+            font_.DrawRect(kox - krad, koy - krad, krad * 2.0f, krad * 2.0f,
+                           0.85f, 0.94f, 1.0f, ts.stick_active ? 0.76f : 0.44f);
+            // Right action cluster + top corners (clear of FPS pill & radial boost gauge)
+            draw_btn(0.80f, 0.69f, 0.088f, "BOOST", ts.boost_down, 1.00f, 0.55f, 0.12f);
+            draw_btn(0.67f, 0.80f, 0.082f, "JUMP",  ts.jump_down,  0.18f, 0.78f, 1.00f);
+            draw_btn(0.80f, 0.49f, 0.072f, "SLIDE", ts.slide_down, 0.24f, 0.90f, 0.58f);
+            draw_btn(0.94f, 0.11f, 0.058f, "CAM",   ts.cam_down,   0.70f, 0.82f, 0.96f);
+            draw_btn(0.055f, 0.165f, 0.058f, "||",  ts.pause_down, 0.70f, 0.82f, 0.96f);
         }
 #endif
         if (menu_hud_.IsLoading()) {

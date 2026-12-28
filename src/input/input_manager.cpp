@@ -937,12 +937,12 @@ void InputManager::UpdateTouchState() noexcept {
             next.stick_y = std::clamp((dy * scale) / max_r, -1.0f, 1.0f);
             continue;
         }
-        // Right action cluster + top corner utility buttons (normalized coords)
-        if (hit_circle(f.x, f.y, 0.89f, 0.76f, 0.085f, 0.135f)) next.boost_down = true;
-        if (hit_circle(f.x, f.y, 0.74f, 0.80f, 0.075f, 0.120f)) next.jump_down = true;
-        if (hit_circle(f.x, f.y, 0.84f, 0.56f, 0.068f, 0.110f)) next.slide_down = true;
-        if (hit_circle(f.x, f.y, 0.94f, 0.09f, 0.055f, 0.095f)) next.cam_down = true;
-        if (hit_circle(f.x, f.y, 0.05f, 0.09f, 0.055f, 0.095f)) next.pause_down = true;
+        // Right action cluster + top corner utility buttons (clear of FPS pill & radial boost gauge)
+        if (hit_circle(f.x, f.y, 0.80f, 0.69f, 0.080f, 0.130f)) next.boost_down = true;
+        if (hit_circle(f.x, f.y, 0.67f, 0.80f, 0.075f, 0.120f)) next.jump_down = true;
+        if (hit_circle(f.x, f.y, 0.80f, 0.49f, 0.068f, 0.105f)) next.slide_down = true;
+        if (hit_circle(f.x, f.y, 0.94f, 0.11f, 0.055f, 0.095f)) next.cam_down = true;
+        if (hit_circle(f.x, f.y, 0.055f, 0.165f, 0.055f, 0.095f)) next.pause_down = true;
     }
 
     if (next.cam_down && !prev_touch_cam_down_) {
