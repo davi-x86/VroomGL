@@ -2,14 +2,46 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <vector>
 
 namespace rl {
 
 namespace {
 
-constexpr const char* kWorldVertSrc = R"GLSL(
+constexpr const char* kWorldSimpleVertSrc = R"GLSL(
 #version 330 core
+// RL_EXPLICIT_PRECISION
+precision highp float;
+precision highp int;
+
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_normal;
+layout(location = 2) in vec3 a_color;
+
+uniform mat4 u_model;
+uniform mat4 u_view_proj;
+
+out highp vec3 v_world_pos;
+out mediump vec3 v_world_normal;
+out mediump vec3 v_color;
+
+void main() {
+    highp vec4 wp = u_model * vec4(a_pos, 1.0);
+    v_world_pos = wp.xyz;
+    v_world_normal = vec3(normalize(mat3(u_model) * a_normal));
+    v_color = a_color;
+    gl_Position = u_view_proj * wp;
+}
+)GLSL";
+
+constexpr const char* kWorldCarVertSrc = R"GLSL(
+#version 330 core
+// RL_EXPLICIT_PRECISION
+precision highp float;
+precision highp int;
+
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec3 a_color;
@@ -18,127 +50,417 @@ layout(location = 3) in vec2 a_uv;
 uniform mat4 u_model;
 uniform mat4 u_view_proj;
 
-out vec3 v_world_pos;
-out vec3 v_world_normal;
-out vec3 v_color;
-out vec2 v_uv;
+out highp vec3 v_world_pos;
+out mediump vec3 v_world_normal;
+out mediump vec3 v_color;
+out highp vec2 v_uv;
 
 void main() {
-    vec4 wp = u_model * vec4(a_pos, 1.0);
+    highp vec4 wp = u_model * vec4(a_pos, 1.0);
     v_world_pos = wp.xyz;
-    v_world_normal = normalize(mat3(u_model) * a_normal);
+    v_world_normal = vec3(normalize(mat3(u_model) * a_normal));
     v_color = a_color;
     v_uv = a_uv;
     gl_Position = u_view_proj * wp;
 }
 )GLSL";
 
-constexpr const char* kWorldFragSrc = R"GLSL(
+constexpr const char* kWorldSimpleFragSrc = R"GLSL(
 #version 330 core
-in vec3 v_world_pos;
-in vec3 v_world_normal;
-in vec3 v_color;
-in vec2 v_uv;
+// RL_EXPLICIT_PRECISION
+precision mediump float;
+precision highp int;
 
-uniform vec3 u_cam_pos;
-uniform vec3 u_light_dir;
-uniform vec3 u_light_color;
-uniform vec3 u_ambient_low;
-uniform vec3 u_ambient_high;
-uniform vec3 u_tint;
-uniform vec3 u_emissive;
-uniform float u_alpha;
+in highp vec3 v_world_pos;
+in mediump vec3 v_world_normal;
+in mediump vec3 v_color;
+
+uniform highp vec3 u_cam_pos;
+uniform mediump vec3 u_light_dir;
+uniform mediump vec3 u_light_color;
+uniform mediump vec3 u_ambient_low;
+uniform mediump vec3 u_ambient_high;
+uniform mediump vec3 u_tint;
+uniform mediump vec3 u_emissive;
+uniform mediump float u_alpha;
+
+out mediump vec4 frag_color;
+
+void main() {
+    mediump vec3 N = normalize(v_world_normal);
+    highp vec3 V_raw = u_cam_pos - v_world_pos;
+    mediump vec3 V = vec3(normalize(V_raw));
+    mediump vec3 L = u_light_dir;
+
+    mediump vec3 base = v_color * u_tint;
+    mediump float hemi = 0.5 + 0.5 * N.z;
+    mediump vec3 ambient = mix(u_ambient_low, u_ambient_high, hemi);
+
+    mediump float ndotl = max(dot(N, L), 0.0);
+    mediump vec3 H = normalize(L + V);
+    mediump float ndoth = max(dot(N, H), 0.0);
+    mediump float s2 = ndoth * ndoth;
+    mediump float s4 = s2 * s2;
+    mediump float s8 = s4 * s4;
+    mediump float s16 = s8 * s8;
+    mediump float spec = (s16 * s16) * 0.35;
+
+    mediump float fres = 1.0 - max(dot(N, V), 0.0);
+    mediump float fresnel = fres * fres * fres;
+    mediump vec3 rim = vec3(0.132) * fresnel;
+
+    mediump vec3 lit = base * (ambient + u_light_color * ndotl) + vec3(spec) + rim + u_emissive;
+    frag_color = vec4(lit, u_alpha);
+}
+)GLSL";
+
+constexpr const char* kWorldCarFragSrc = R"GLSL(
+#version 330 core
+// RL_EXPLICIT_PRECISION
+precision mediump float;
+precision highp int;
+
+in highp vec3 v_world_pos;
+in mediump vec3 v_world_normal;
+in mediump vec3 v_color;
+in highp vec2 v_uv;
+
+uniform highp vec3 u_cam_pos;
+uniform mediump vec3 u_light_dir;
+uniform mediump vec3 u_light_color;
+uniform mediump vec3 u_ambient_low;
+uniform mediump vec3 u_ambient_high;
+uniform mediump vec3 u_tint;
+uniform mediump vec3 u_emissive;
 uniform sampler2D u_decal_tex;
 uniform int u_has_decal;
 uniform int u_decal_tint_mode;
-uniform vec3 u_accent_color;
-uniform vec3 u_finish_params; // x=spec_strength, y=shininess, z=rim_strength
+uniform mediump vec3 u_accent_color;
+uniform mediump vec3 u_finish_params; // x=spec_strength, y=shininess, z=rim_strength
 uniform int u_is_pearlescent;
-uniform int u_is_car_body;
-uniform int u_surface_mode; // 0=default/car, 1=arena_floor, 2=arena_wall, 3=boost_pad, 4=ceiling
-uniform float u_time;
 
-out vec4 frag_color;
+out mediump vec4 frag_color;
 
 void main() {
-    vec3 N = normalize(v_world_normal);
-    vec3 V = normalize(u_cam_pos - v_world_pos);
-    vec3 L = normalize(u_light_dir);
+    mediump vec3 N = normalize(v_world_normal);
+    highp vec3 V_raw = u_cam_pos - v_world_pos;
+    mediump vec3 V = vec3(normalize(V_raw));
+    mediump vec3 L = u_light_dir;
 
-    bool is_painted_panel = (u_is_car_body == 0) || (v_uv.x >= 0.0) ||
+    bool is_painted_panel = (v_uv.x >= 0.0) ||
                             (v_color.r > 0.97 && v_color.g > 0.97 && v_color.b > 0.97);
-    vec3 base = is_painted_panel ? (v_color * u_tint) : v_color;
-    vec3 auto_emissive = vec3(0.0);
-    if (u_is_car_body != 0 && !is_painted_panel && max(v_color.r, max(v_color.g, v_color.b)) > 0.80) {
+    mediump vec3 base = is_painted_panel ? (v_color * u_tint) : v_color;
+    mediump vec3 auto_emissive = vec3(0.0);
+    if (!is_painted_panel && max(v_color.r, max(v_color.g, v_color.b)) > 0.80) {
         auto_emissive = v_color * 0.55;
     }
 
-    // Custom / built-in decal overlay on UV-mapped painted car panels
     if (u_has_decal != 0 && v_uv.x >= 0.0 && v_uv.y >= 0.0) {
-        vec4 d = texture(u_decal_tex, v_uv);
-        vec3 decal_rgb = (u_decal_tint_mode != 0) ? (d.rgb * u_accent_color) : d.rgb;
+        mediump vec4 d = texture(u_decal_tex, v_uv);
+        mediump vec3 decal_rgb = (u_decal_tint_mode != 0) ? (d.rgb * u_accent_color) : d.rgb;
         base = mix(base, decal_rgb, d.a);
     }
 
-    // Lean geometric shader patterns for speed & distance perception (Intel HD 2500 budget)
-    if (u_surface_mode == 1) {
-        vec2 grid = abs(fract(v_world_pos.xy * (1.0 / 512.0)) - 0.5);
-        float line = smoothstep(0.47, 0.495, max(grid.x, grid.y));
-        vec2 micro = abs(fract(vec2(v_world_pos.x + v_world_pos.y, v_world_pos.x - v_world_pos.y) * (1.0 / 512.0)) - 0.5);
-        float diag = smoothstep(0.475, 0.498, max(micro.x, micro.y));
-        float pat = clamp(line * 0.22 + diag * 0.10, 0.0, 0.28);
-        float is_line = smoothstep(0.55, 0.85, max(v_color.r, max(v_color.g, v_color.b)));
-        base *= (1.0 + pat * (1.0 - is_line));
-    } else if (u_surface_mode == 2) {
-        float z_band = smoothstep(0.46, 0.50, abs(fract(v_world_pos.z * (1.0 / 256.0)) - 0.5));
-        float diag_w = smoothstep(0.47, 0.50, abs(fract((v_world_pos.x + v_world_pos.y + v_world_pos.z) * (1.0 / 512.0)) - 0.5));
-        if (u_alpha < 0.99) {
-            // Architectural glass mullions & crisp cool Fresnel sheen for Futura Garden glass walls
-            float pane_v = smoothstep(0.475, 0.50, abs(fract((v_world_pos.x + v_world_pos.y) * (1.0 / 512.0)) - 0.5));
-            float frame = clamp(max(z_band * 0.72, pane_v * 0.65), 0.0, 1.0);
-            base = mix(vec3(0.76, 0.92, 0.98), vec3(0.95, 0.98, 1.00), frame);
-            auto_emissive += vec3(0.10, 0.22, 0.26) * frame;
-        } else {
-            base *= (1.0 + z_band * 0.14 + diag_w * 0.10);
-        }
-    } else if (u_surface_mode == 3) {
-        float active_glow = step(0.01, dot(u_emissive, vec3(1.0)));
-        float pulse = 0.72 + 0.28 * sin(u_time * 5.2);
-        float ring_mask = smoothstep(0.65, 0.95, max(v_color.r, max(v_color.g, v_color.b)));
-        auto_emissive += u_tint * (active_glow * ring_mask * pulse * 0.55);
+    mediump float hemi = 0.5 + 0.5 * N.z;
+    mediump vec3 ambient = mix(u_ambient_low, u_ambient_high, hemi);
+
+    mediump float ndotl = max(dot(N, L), 0.0);
+    mediump vec3 H = normalize(L + V);
+    mediump float spec_mult = is_painted_panel ? u_finish_params.x : 0.22;
+    mediump float shininess = is_painted_panel ? max(u_finish_params.y, 1.0) : 24.0;
+    mediump float ndoth = max(dot(N, H), 0.0);
+    mediump float spec = (ndoth > 0.0) ? (pow(ndoth, shininess) * spec_mult) : 0.0;
+
+    mediump float fres = 1.0 - max(dot(N, V), 0.0);
+    mediump float fresnel = fres * fres * fres;
+    mediump vec3 rim_col = (u_is_pearlescent != 0 && is_painted_panel) ? u_accent_color : vec3(0.60);
+    mediump float rim_str = is_painted_panel ? u_finish_params.z : 0.14;
+    mediump vec3 rim = rim_col * (fresnel * rim_str);
+
+    mediump vec3 lit = base * (ambient + u_light_color * ndotl) + vec3(spec) + rim + u_emissive + auto_emissive;
+    frag_color = vec4(lit, 1.0);
+}
+)GLSL";
+
+constexpr const char* kWorldFloorFragSrc = R"GLSL(
+#version 330 core
+// RL_EXPLICIT_PRECISION
+precision mediump float;
+precision highp int;
+
+in highp vec3 v_world_pos;
+in mediump vec3 v_world_normal;
+in mediump vec3 v_color;
+
+uniform highp vec3 u_cam_pos;
+uniform mediump vec3 u_light_dir;
+uniform mediump vec3 u_light_color;
+uniform mediump vec3 u_ambient_low;
+uniform mediump vec3 u_ambient_high;
+uniform mediump vec3 u_tint;
+uniform mediump vec3 u_finish_params;
+
+out mediump vec4 frag_color;
+
+void main() {
+    mediump vec3 N = normalize(v_world_normal);
+    highp vec3 V_raw = u_cam_pos - v_world_pos;
+    mediump vec3 V = vec3(normalize(V_raw));
+    mediump vec3 L = u_light_dir;
+
+    mediump vec3 base = v_color * u_tint;
+    highp vec2 grid = abs(fract(v_world_pos.xy * (1.0 / 512.0)) - 0.5);
+    mediump float line = smoothstep(0.47, 0.495, float(max(grid.x, grid.y)));
+    highp vec2 micro = abs(fract(vec2(v_world_pos.x + v_world_pos.y, v_world_pos.x - v_world_pos.y) * (1.0 / 512.0)) - 0.5);
+    mediump float diag = smoothstep(0.475, 0.498, float(max(micro.x, micro.y)));
+    mediump float pat = clamp(line * 0.22 + diag * 0.10, 0.0, 0.28);
+    mediump float is_line = smoothstep(0.55, 0.85, max(v_color.r, max(v_color.g, v_color.b)));
+    base *= (1.0 + pat * (1.0 - is_line));
+
+    mediump float hemi = 0.5 + 0.5 * N.z;
+    mediump vec3 ambient = mix(u_ambient_low, u_ambient_high, hemi);
+
+    mediump float ndotl = max(dot(N, L), 0.0);
+    mediump vec3 H = normalize(L + V);
+    mediump float ndoth = max(dot(N, H), 0.0);
+    mediump float s2 = ndoth * ndoth;
+    mediump float s4 = s2 * s2;
+    mediump float s8 = s4 * s4;
+    mediump float s16 = s8 * s8;
+    mediump float spec = (s16 * s16) * u_finish_params.x;
+
+    mediump float fres = 1.0 - max(dot(N, V), 0.0);
+    mediump float fresnel = fres * fres * fres;
+    mediump vec3 rim = vec3(0.60) * (fresnel * u_finish_params.z);
+
+    mediump vec3 lit = base * (ambient + u_light_color * ndotl) + vec3(spec) + rim;
+    frag_color = vec4(lit, 1.0);
+}
+)GLSL";
+
+constexpr const char* kWorldGlassFragSrc = R"GLSL(
+#version 330 core
+// RL_EXPLICIT_PRECISION
+precision mediump float;
+precision highp int;
+
+in highp vec3 v_world_pos;
+in mediump vec3 v_world_normal;
+in mediump vec3 v_color;
+
+uniform highp vec3 u_cam_pos;
+uniform mediump vec3 u_light_dir;
+uniform mediump vec3 u_light_color;
+uniform mediump vec3 u_ambient_low;
+uniform mediump vec3 u_ambient_high;
+uniform mediump vec3 u_emissive;
+uniform mediump float u_alpha;
+uniform mediump vec3 u_finish_params;
+
+out mediump vec4 frag_color;
+
+void main() {
+    mediump vec3 N = normalize(v_world_normal);
+    highp vec3 V_raw = u_cam_pos - v_world_pos;
+    mediump vec3 V = vec3(normalize(V_raw));
+    mediump vec3 L = u_light_dir;
+
+    highp float z_f = abs(fract(v_world_pos.z * (1.0 / 256.0)) - 0.5);
+    mediump float z_band = smoothstep(0.46, 0.50, float(z_f));
+    highp float pv_f = abs(fract((v_world_pos.x + v_world_pos.y) * (1.0 / 512.0)) - 0.5);
+    mediump float pane_v = smoothstep(0.475, 0.50, float(pv_f));
+    mediump float frame = clamp(max(z_band * 0.72, pane_v * 0.65), 0.0, 1.0);
+    mediump vec3 base = mix(vec3(0.76, 0.92, 0.98), vec3(0.95, 0.98, 1.00), frame);
+    mediump vec3 auto_emissive = vec3(0.10, 0.22, 0.26) * frame;
+
+    mediump float hemi = 0.5 + 0.5 * N.z;
+    mediump vec3 ambient = mix(u_ambient_low, u_ambient_high, hemi);
+
+    mediump float ndotl = max(dot(N, L), 0.0);
+    mediump vec3 H = normalize(L + V);
+    mediump float ndoth = max(dot(N, H), 0.0);
+    mediump float s2 = ndoth * ndoth;
+    mediump float s4 = s2 * s2;
+    mediump float s8 = s4 * s4;
+    mediump float s16 = s8 * s8;
+    mediump float s32 = s16 * s16;
+    mediump float spec = (s32 * s16) * u_finish_params.x;
+
+    mediump float fres = 1.0 - max(dot(N, V), 0.0);
+    mediump float fresnel = fres * fres * fres;
+    mediump vec3 rim = vec3(0.60) * (fresnel * u_finish_params.z);
+
+    mediump vec3 lit = base * (ambient + u_light_color * ndotl) + vec3(spec) + rim + u_emissive + auto_emissive;
+    frag_color = vec4(lit, u_alpha);
+}
+)GLSL";
+
+constexpr const char* kWorldArenaFragSrc = R"GLSL(
+#version 330 core
+// RL_EXPLICIT_PRECISION
+precision mediump float;
+precision highp int;
+
+in highp vec3 v_world_pos;
+in mediump vec3 v_world_normal;
+in mediump vec3 v_color;
+
+uniform highp vec3 u_cam_pos;
+uniform mediump vec3 u_light_dir;
+uniform mediump vec3 u_light_color;
+uniform mediump vec3 u_ambient_low;
+uniform mediump vec3 u_ambient_high;
+uniform mediump vec3 u_tint;
+uniform mediump vec3 u_emissive;
+uniform mediump float u_alpha;
+uniform mediump vec3 u_finish_params;
+uniform int u_surface_mode; // 2=opaque arena_wall, 4=ceiling
+uniform highp float u_time;
+
+out mediump vec4 frag_color;
+
+void main() {
+    mediump vec3 N = normalize(v_world_normal);
+    highp vec3 V_raw = u_cam_pos - v_world_pos;
+    mediump vec3 V = vec3(normalize(V_raw));
+    mediump vec3 L = u_light_dir;
+
+    mediump vec3 base = v_color * u_tint;
+    mediump vec3 auto_emissive = vec3(0.0);
+
+    if (u_surface_mode == 2) {
+        highp float z_f = abs(fract(v_world_pos.z * (1.0 / 256.0)) - 0.5);
+        mediump float z_band = smoothstep(0.46, 0.50, float(z_f));
+        highp float dw_f = abs(fract((v_world_pos.x + v_world_pos.y + v_world_pos.z) * (1.0 / 512.0)) - 0.5);
+        mediump float diag_w = smoothstep(0.47, 0.50, float(dw_f));
+        base *= (1.0 + z_band * 0.14 + diag_w * 0.10);
     } else if (u_surface_mode == 4) {
-        float wave = 0.88 + 0.12 * sin(u_time * 2.0 + v_world_pos.y * 0.002);
-        auto_emissive *= wave;
+        highp float phase = u_time * 2.0 + v_world_pos.y * 0.002;
+        mediump float wave = 0.88 + 0.12 * float(sin(phase));
+        auto_emissive = u_emissive * (wave - 1.0);
     }
 
-    // Per-arena hemisphere ambient (turf bounce below, sky dome above)
-    float hemi = 0.5 + 0.5 * N.z;
-    vec3 ambient = mix(u_ambient_low, u_ambient_high, hemi);
+    mediump float hemi = 0.5 + 0.5 * N.z;
+    mediump vec3 ambient = mix(u_ambient_low, u_ambient_high, hemi);
 
-    // Directional diffuse + Blinn-Phong specular controlled by paint finish
-    float ndotl = max(dot(N, L), 0.0);
-    vec3 H = normalize(L + V);
-    float spec_mult = is_painted_panel ? u_finish_params.x : 0.22;
-    float shininess = is_painted_panel ? max(u_finish_params.y, 1.0) : 24.0;
-    float spec = pow(max(dot(N, H), 0.0), shininess) * spec_mult;
+    mediump float ndotl = max(dot(N, L), 0.0);
+    mediump vec3 H = normalize(L + V);
+    mediump float ndoth = max(dot(N, H), 0.0);
+    mediump float s2 = ndoth * ndoth;
+    mediump float s4 = s2 * s2;
+    mediump float s8 = s4 * s4;
+    mediump float s16 = s8 * s8;
+    mediump float spec = (s16 * s16) * u_finish_params.x;
 
-    // Rim lighting (+ Pearlescent accent sheen on painted panels)
-    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-    vec3 rim_col = (u_is_pearlescent != 0 && is_painted_panel) ? u_accent_color : vec3(0.60);
-    float rim_str = is_painted_panel ? u_finish_params.z : 0.14;
-    vec3 rim = rim_col * (fresnel * rim_str);
+    mediump float fres = 1.0 - max(dot(N, V), 0.0);
+    mediump float fresnel = fres * fres * fres;
+    mediump vec3 rim = vec3(0.60) * (fresnel * u_finish_params.z);
 
-    vec3 lit = base * (ambient + u_light_color * ndotl) + vec3(spec) + rim + u_emissive + auto_emissive;
+    mediump vec3 lit = base * (ambient + u_light_color * ndotl) + vec3(spec) + rim + u_emissive + auto_emissive;
     frag_color = vec4(lit, u_alpha);
+}
+)GLSL";
+
+constexpr const char* kBoostInstancedVertSrc = R"GLSL(
+#version 330 core
+// RL_EXPLICIT_PRECISION
+precision highp float;
+precision highp int;
+
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_normal;
+layout(location = 2) in vec3 a_color;
+layout(location = 4) in vec3 a_inst_pos;
+layout(location = 5) in vec3 a_inst_scale;
+layout(location = 6) in vec3 a_inst_tint;
+layout(location = 7) in vec3 a_inst_emissive;
+
+uniform mat4 u_view_proj;
+
+out highp vec3 v_world_pos;
+out mediump vec3 v_world_normal;
+out mediump vec3 v_color;
+out mediump vec3 v_inst_tint;
+out mediump vec3 v_inst_emissive;
+
+void main() {
+    highp vec3 wp = a_pos * a_inst_scale + a_inst_pos;
+    v_world_pos = wp;
+    v_world_normal = vec3(normalize(a_normal * a_inst_scale));
+    v_color = a_color;
+    v_inst_tint = a_inst_tint;
+    v_inst_emissive = a_inst_emissive;
+    gl_Position = u_view_proj * vec4(wp, 1.0);
+}
+)GLSL";
+
+constexpr const char* kBoostInstancedFragSrc = R"GLSL(
+#version 330 core
+// RL_EXPLICIT_PRECISION
+precision mediump float;
+precision highp int;
+
+in highp vec3 v_world_pos;
+in mediump vec3 v_world_normal;
+in mediump vec3 v_color;
+in mediump vec3 v_inst_tint;
+in mediump vec3 v_inst_emissive;
+
+uniform highp vec3 u_cam_pos;
+uniform mediump vec3 u_light_dir;
+uniform mediump vec3 u_light_color;
+uniform mediump vec3 u_ambient_low;
+uniform mediump vec3 u_ambient_high;
+uniform highp float u_time;
+uniform int u_is_pad_base;
+
+out mediump vec4 frag_color;
+
+void main() {
+    mediump vec3 N = normalize(v_world_normal);
+    highp vec3 V_raw = u_cam_pos - v_world_pos;
+    mediump vec3 V = vec3(normalize(V_raw));
+    mediump vec3 L = u_light_dir;
+
+    mediump vec3 base = v_color * v_inst_tint;
+    mediump vec3 auto_emissive = vec3(0.0);
+    if (u_is_pad_base != 0) {
+        mediump float active_glow = step(0.01, dot(v_inst_emissive, vec3(1.0)));
+        mediump float pulse = 0.72 + 0.28 * float(sin(u_time * 5.2));
+        mediump float ring_mask = smoothstep(0.65, 0.95, max(v_color.r, max(v_color.g, v_color.b)));
+        auto_emissive = v_inst_tint * (active_glow * ring_mask * pulse * 0.55);
+    }
+
+    mediump float hemi = 0.5 + 0.5 * N.z;
+    mediump vec3 ambient = mix(u_ambient_low, u_ambient_high, hemi);
+
+    mediump float ndotl = max(dot(N, L), 0.0);
+    mediump vec3 H = normalize(L + V);
+    mediump float ndoth = max(dot(N, H), 0.0);
+    mediump float s2 = ndoth * ndoth;
+    mediump float s4 = s2 * s2;
+    mediump float s8 = s4 * s4;
+    mediump float s16 = s8 * s8;
+    mediump float spec = (s16 * s16) * 0.35;
+
+    mediump float fres = 1.0 - max(dot(N, V), 0.0);
+    mediump float fresnel = fres * fres * fres;
+    mediump vec3 rim = vec3(0.132) * fresnel;
+
+    mediump vec3 lit = base * (ambient + u_light_color * ndotl) + vec3(spec) + rim + v_inst_emissive + auto_emissive;
+    frag_color = vec4(lit, 1.0);
 }
 )GLSL";
 
 constexpr const char* kBlitVertSrc = R"GLSL(
 #version 330 core
+// RL_EXPLICIT_PRECISION
+precision highp float;
+
 layout(location = 0) in vec2 a_pos;
 layout(location = 1) in vec2 a_uv;
 
-out vec2 v_uv;
+out highp vec2 v_uv;
 
 void main() {
     v_uv = a_uv;
@@ -148,9 +470,12 @@ void main() {
 
 constexpr const char* kBlitFragSrc = R"GLSL(
 #version 330 core
-in vec2 v_uv;
+// RL_EXPLICIT_PRECISION
+precision mediump float;
+
+in highp vec2 v_uv;
 uniform sampler2D u_tex;
-out vec4 frag_color;
+out mediump vec4 frag_color;
 
 void main() {
     frag_color = texture(u_tex, v_uv);
@@ -199,6 +524,39 @@ const std::array<BoostPadState, cfg::NUM_BOOST_PADS>& DefaultBoostPads() {
     return kPads;
 }
 
+template <typename PlaneT>
+std::array<PlaneT, 6> ExtractFrustumPlanes(const Mat4& vp) noexcept {
+    // Mat4 is column-major: m[col * 4 + row]. Row r is [m[r], m[4+r], m[8+r], m[12+r]].
+    auto make_plane = [](float a, float b, float c, float d) noexcept -> PlaneT {
+        const float len = std::sqrt(a * a + b * b + c * c);
+        if (len > 1e-8f) {
+            const float inv = 1.0f / len;
+            return {a * inv, b * inv, c * inv, d * inv};
+        }
+        return {0.0f, 0.0f, 0.0f, 1.0f};
+    };
+
+    const auto& m = vp.m;
+    return {{
+        make_plane(m[3] + m[0], m[7] + m[4], m[11] + m[8],  m[15] + m[12]), // Left
+        make_plane(m[3] - m[0], m[7] - m[4], m[11] - m[8],  m[15] - m[12]), // Right
+        make_plane(m[3] + m[1], m[7] + m[5], m[11] + m[9],  m[15] + m[13]), // Bottom
+        make_plane(m[3] - m[1], m[7] - m[5], m[11] - m[9],  m[15] - m[13]), // Top
+        make_plane(m[3] + m[2], m[7] + m[6], m[11] + m[10], m[15] + m[14]), // Near
+        make_plane(m[3] - m[2], m[7] - m[6], m[11] - m[10], m[15] - m[14]), // Far
+    }};
+}
+
+template <typename PlaneT>
+bool IsSphereInFrustum(const std::array<PlaneT, 6>& planes, const Vec3& center, float radius) noexcept {
+    for (const auto& p : planes) {
+        if (p.a * center.x + p.b * center.y + p.c * center.z + p.d < -radius) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 void Renderer::GpuMesh::Upload(const MeshData& data) {
@@ -218,9 +576,21 @@ void Renderer::GpuMesh::Upload(const MeshData& data) {
                    data.vertices.data(), GL_STATIC_DRAW);
 
     gl::BindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
-    gl::BufferData(GL_ELEMENT_ARRAY_BUFFER,
-                   static_cast<GLsizeiptr>(data.indices.size() * sizeof(uint32_t)),
-                   data.indices.data(), GL_STATIC_DRAW);
+    if (data.vertices.size() <= 65535u) {
+        index_type = GL_UNSIGNED_SHORT;
+        std::vector<uint16_t> short_indices(data.indices.size());
+        for (size_t i = 0; i < data.indices.size(); ++i) {
+            short_indices[i] = static_cast<uint16_t>(data.indices[i]);
+        }
+        gl::BufferData(GL_ELEMENT_ARRAY_BUFFER,
+                       static_cast<GLsizeiptr>(short_indices.size() * sizeof(uint16_t)),
+                       short_indices.data(), GL_STATIC_DRAW);
+    } else {
+        index_type = GL_UNSIGNED_INT;
+        gl::BufferData(GL_ELEMENT_ARRAY_BUFFER,
+                       static_cast<GLsizeiptr>(data.indices.size() * sizeof(uint32_t)),
+                       data.indices.data(), GL_STATIC_DRAW);
+    }
 
     const GLsizei stride = static_cast<GLsizei>(sizeof(MeshVertex));
     gl::EnableVertexAttribArray(0);
@@ -246,6 +616,7 @@ void Renderer::GpuMesh::Destroy() noexcept {
     vbo = 0;
     ebo = 0;
     index_count = 0;
+    index_type = GL_UNSIGNED_INT;
 }
 
 void Renderer::GpuMesh::Draw(GLenum mode) const noexcept {
@@ -253,8 +624,15 @@ void Renderer::GpuMesh::Draw(GLenum mode) const noexcept {
         return;
     }
     gl::BindVertexArray(vao);
-    gl::DrawElements(mode, index_count, GL_UNSIGNED_INT, nullptr);
-    gl::BindVertexArray(0);
+    gl::DrawElements(mode, index_count, index_type, nullptr);
+}
+
+void Renderer::GpuMesh::DrawInstanced(GLsizei instance_count, GLenum mode) const noexcept {
+    if (vao == 0 || index_count == 0 || instance_count <= 0) {
+        return;
+    }
+    gl::BindVertexArray(vao);
+    gl::DrawElementsInstanced(mode, index_count, index_type, nullptr, instance_count);
 }
 
 Renderer::~Renderer() {
@@ -268,8 +646,28 @@ bool Renderer::Initialize(int window_w, int window_h, float resolution_scale) {
     }
 
     std::string err;
-    if (!world_shader_.CompileFromSource(kWorldVertSrc, kWorldFragSrc, &err)) {
-        std::fprintf(stderr, "[Renderer] World shader failed: %s\n", err.c_str());
+    if (!world_simple_shader_.CompileFromSource(kWorldSimpleVertSrc, kWorldSimpleFragSrc, &err)) {
+        std::fprintf(stderr, "[Renderer] World simple shader failed: %s\n", err.c_str());
+        return false;
+    }
+    if (!world_car_shader_.CompileFromSource(kWorldCarVertSrc, kWorldCarFragSrc, &err)) {
+        std::fprintf(stderr, "[Renderer] World car shader failed: %s\n", err.c_str());
+        return false;
+    }
+    if (!world_floor_shader_.CompileFromSource(kWorldSimpleVertSrc, kWorldFloorFragSrc, &err)) {
+        std::fprintf(stderr, "[Renderer] World floor shader failed: %s\n", err.c_str());
+        return false;
+    }
+    if (!world_glass_shader_.CompileFromSource(kWorldSimpleVertSrc, kWorldGlassFragSrc, &err)) {
+        std::fprintf(stderr, "[Renderer] World glass shader failed: %s\n", err.c_str());
+        return false;
+    }
+    if (!world_arena_shader_.CompileFromSource(kWorldSimpleVertSrc, kWorldArenaFragSrc, &err)) {
+        std::fprintf(stderr, "[Renderer] World arena shader failed: %s\n", err.c_str());
+        return false;
+    }
+    if (!boost_instanced_shader_.CompileFromSource(kBoostInstancedVertSrc, kBoostInstancedFragSrc, &err)) {
+        std::fprintf(stderr, "[Renderer] Boost instanced shader failed: %s\n", err.c_str());
         return false;
     }
     if (!blit_shader_.CompileFromSource(kBlitVertSrc, kBlitFragSrc, &err)) {
@@ -300,6 +698,37 @@ bool Renderer::Initialize(int window_w, int window_h, float resolution_scale) {
     indicator_ring_.Upload(mesh_gen::GenerateFlatRing(0.84f, 1.0f, 32));
     spikes_.Upload(mesh_gen::GenerateRumbleSpikes());
 
+    // Attach per-instance VBOs for boost pad bases and orbs
+    auto setup_boost_inst_vbo = [](GLuint& vbo, GLuint vao) {
+        gl::GenBuffers(1, &vbo);
+        gl::BindBuffer(GL_ARRAY_BUFFER, vbo);
+        gl::BufferData(GL_ARRAY_BUFFER,
+                       static_cast<GLsizeiptr>(cfg::NUM_BOOST_PADS * sizeof(BoostInstance)),
+                       nullptr, GL_DYNAMIC_DRAW);
+        gl::BindVertexArray(vao);
+        const GLsizei stride = static_cast<GLsizei>(sizeof(BoostInstance));
+        gl::EnableVertexAttribArray(4);
+        gl::VertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, stride,
+                                reinterpret_cast<const void*>(offsetof(BoostInstance, pos)));
+        gl::VertexAttribDivisor(4, 1);
+        gl::EnableVertexAttribArray(5);
+        gl::VertexAttribPointer(5, 3, GL_FLOAT, GL_FALSE, stride,
+                                reinterpret_cast<const void*>(offsetof(BoostInstance, scale)));
+        gl::VertexAttribDivisor(5, 1);
+        gl::EnableVertexAttribArray(6);
+        gl::VertexAttribPointer(6, 3, GL_FLOAT, GL_FALSE, stride,
+                                reinterpret_cast<const void*>(offsetof(BoostInstance, tint)));
+        gl::VertexAttribDivisor(6, 1);
+        gl::EnableVertexAttribArray(7);
+        gl::VertexAttribPointer(7, 3, GL_FLOAT, GL_FALSE, stride,
+                                reinterpret_cast<const void*>(offsetof(BoostInstance, emissive)));
+        gl::VertexAttribDivisor(7, 1);
+        gl::BindVertexArray(0);
+        gl::BindBuffer(GL_ARRAY_BUFFER, 0);
+    };
+    setup_boost_inst_vbo(boost_base_inst_vbo_, boost_base_.vao);
+    setup_boost_inst_vbo(boost_orb_inst_vbo_, unit_sphere_.vao);
+
     // Load built-in + custom decals and ensure UV templates exist on disk
     decals_.InitializeGL("decals");
 
@@ -322,13 +751,14 @@ bool Renderer::Initialize(int window_w, int window_h, float resolution_scale) {
     gl::EnableVertexAttribArray(1);
     gl::VertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<const void*>(2 * sizeof(float)));
     gl::BindVertexArray(0);
+    gl::BindBuffer(GL_ARRAY_BUFFER, 0);
 
     if (!particles_.InitializeGL()) {
         return false;
     }
 
     Resize(window_w, window_h, resolution_scale);
-    ready_ = (fbo_ != 0);
+    ready_ = (res_scale_ >= 0.999f) || (fbo_ != 0);
     return ready_;
 }
 
@@ -338,9 +768,13 @@ void Renderer::Shutdown() noexcept {
     DestroyFBO();
 
     if (gl::IsLoaded()) {
+        if (boost_orb_inst_vbo_ != 0) gl::DeleteBuffers(1, &boost_orb_inst_vbo_);
+        if (boost_base_inst_vbo_ != 0) gl::DeleteBuffers(1, &boost_base_inst_vbo_);
         if (quad_vbo_ != 0) gl::DeleteBuffers(1, &quad_vbo_);
         if (quad_vao_ != 0) gl::DeleteVertexArrays(1, &quad_vao_);
     }
+    boost_orb_inst_vbo_ = 0;
+    boost_base_inst_vbo_ = 0;
     quad_vbo_ = 0;
     quad_vao_ = 0;
 
@@ -358,7 +792,12 @@ void Renderer::Shutdown() noexcept {
     indicator_ring_.Destroy();
     spikes_.Destroy();
 
-    world_shader_.Destroy();
+    world_simple_shader_.Destroy();
+    world_car_shader_.Destroy();
+    world_floor_shader_.Destroy();
+    world_glass_shader_.Destroy();
+    world_arena_shader_.Destroy();
+    boost_instanced_shader_.Destroy();
     blit_shader_.Destroy();
     ready_ = false;
 }
@@ -414,76 +853,120 @@ void Renderer::Resize(int window_w, int window_h, float resolution_scale) {
     win_h_ = std::max(1, window_h);
     res_scale_ = std::clamp(resolution_scale, 0.25f, 1.0f);
 
-    int target_w = std::max(1, static_cast<int>(std::round(static_cast<float>(win_w_) * res_scale_)));
-    int target_h = std::max(1, static_cast<int>(std::round(static_cast<float>(win_h_) * res_scale_)));
-    if (fbo_ == 0 || target_w != fbo_w_ || target_h != fbo_h_) {
-        CreateFBO(target_w, target_h);
+    if (res_scale_ >= 0.999f) {
+        DestroyFBO();
+        fbo_w_ = win_w_;
+        fbo_h_ = win_h_;
+    } else {
+        int target_w = std::max(1, static_cast<int>(std::round(static_cast<float>(win_w_) * res_scale_)));
+        int target_h = std::max(1, static_cast<int>(std::round(static_cast<float>(win_h_) * res_scale_)));
+        if (fbo_ == 0 || target_w != fbo_w_ || target_h != fbo_h_) {
+            CreateFBO(target_w, target_h);
+        }
     }
 }
 
 void Renderer::UseShader(const Shader& s) noexcept {
     const GLuint pid = s.ProgramId();
-    if (pid != 0) {
+    if (pid != 0 && active_shader_ != pid) {
         s.Use();
-        if (active_shader_ != pid) {
-            active_shader_ = pid;
-            ++current_telemetry_.shader_switches;
-        }
+        active_shader_ = pid;
+        ++current_telemetry_.shader_switches;
     }
 }
 
-void Renderer::DrawMeshTransform(const GpuMesh& mesh, const Mat4& model, const Mat4& view_proj,
-                                 const Vec3& tint, const Vec3& emissive, float alpha, GLenum mode,
-                                 GLuint decal_tex, bool decal_tint_accent,
-                                 const Vec3& accent_color, const Vec3& finish_params,
-                                 bool is_pearlescent, bool is_car_body,
-                                 int surface_mode) {
-    world_shader_.SetMat4("u_model", model.Data());
-    world_shader_.SetMat4("u_view_proj", view_proj.Data());
-    world_shader_.SetVec3("u_tint", tint);
-    world_shader_.SetVec3("u_emissive", emissive);
-    world_shader_.SetFloat("u_alpha", alpha);
-    world_shader_.SetVec3("u_accent_color", accent_color);
-    world_shader_.SetVec3("u_finish_params", finish_params);
-    world_shader_.SetInt("u_is_pearlescent", is_pearlescent ? 1 : 0);
-    world_shader_.SetInt("u_is_car_body", is_car_body ? 1 : 0);
-    world_shader_.SetInt("u_surface_mode", surface_mode);
+void Renderer::UploadPassUniforms(const Shader& s,
+                                  const Mat4& view_proj,
+                                  const Vec3& cam_pos,
+                                  const Vec3& light_dir_norm,
+                                  const Vec3& light_color,
+                                  const Vec3& ambient_low,
+                                  const Vec3& ambient_high) const noexcept {
+    s.SetMat4("u_view_proj", view_proj.Data());
+    s.SetVec3("u_cam_pos", cam_pos);
+    s.SetVec3("u_light_dir", light_dir_norm);
+    s.SetVec3("u_light_color", light_color);
+    s.SetVec3("u_ambient_low", ambient_low);
+    s.SetVec3("u_ambient_high", ambient_high);
+}
 
-    if (decal_tex != 0) {
-        gl::ActiveTexture(GL_TEXTURE0);
-        gl::BindTexture(GL_TEXTURE_2D, decal_tex);
-        world_shader_.SetInt("u_decal_tex", 0);
-        world_shader_.SetInt("u_has_decal", 1);
-        world_shader_.SetInt("u_decal_tint_mode", decal_tint_accent ? 1 : 0);
-    } else {
-        world_shader_.SetInt("u_has_decal", 0);
-        world_shader_.SetInt("u_decal_tint_mode", 0);
-    }
-
+void Renderer::DrawSimpleMesh(const GpuMesh& mesh, const Mat4& model,
+                              const Vec3& tint, const Vec3& emissive,
+                              float alpha, GLenum mode) {
+    world_simple_shader_.SetMat4("u_model", model.Data());
+    world_simple_shader_.SetVec3("u_tint", tint);
+    world_simple_shader_.SetVec3("u_emissive", emissive);
+    world_simple_shader_.SetFloat("u_alpha", alpha);
     mesh.Draw(mode);
     ++current_telemetry_.draw_calls;
-
-    if (decal_tex != 0) {
-        gl::BindTexture(GL_TEXTURE_2D, 0);
-    }
 }
 
-void Renderer::DrawBallIndicators(const BallState& ball, const HeatseekerState& hs, const Mat4& view_proj) {
+void Renderer::DrawCarMesh(const GpuMesh& mesh, const Mat4& model,
+                           const Vec3& tint, const Vec3& emissive,
+                           GLuint decal_tex, bool decal_tint_accent,
+                           const Vec3& accent_color, const Vec3& finish_params,
+                           bool is_pearlescent, GLuint& bound_decal_tex) {
+    world_car_shader_.SetMat4("u_model", model.Data());
+    world_car_shader_.SetVec3("u_tint", tint);
+    world_car_shader_.SetVec3("u_emissive", emissive);
+    world_car_shader_.SetVec3("u_accent_color", accent_color);
+    world_car_shader_.SetVec3("u_finish_params", finish_params);
+    world_car_shader_.SetInt("u_is_pearlescent", is_pearlescent ? 1 : 0);
+
+    if (decal_tex != 0) {
+        if (bound_decal_tex != decal_tex) {
+            gl::ActiveTexture(GL_TEXTURE0);
+            gl::BindTexture(GL_TEXTURE_2D, decal_tex);
+            bound_decal_tex = decal_tex;
+        }
+        world_car_shader_.SetInt("u_has_decal", 1);
+        world_car_shader_.SetInt("u_decal_tint_mode", decal_tint_accent ? 1 : 0);
+    } else {
+        world_car_shader_.SetInt("u_has_decal", 0);
+        world_car_shader_.SetInt("u_decal_tint_mode", 0);
+    }
+
+    mesh.Draw(GL_TRIANGLES);
+    ++current_telemetry_.draw_calls;
+}
+
+void Renderer::DrawArenaMesh(const GpuMesh& mesh, const Mat4& model,
+                             const Vec3& tint, const Vec3& emissive,
+                             float alpha, GLenum mode,
+                             const Vec3& finish_params, int surface_mode) {
+    world_arena_shader_.SetMat4("u_model", model.Data());
+    world_arena_shader_.SetVec3("u_tint", tint);
+    world_arena_shader_.SetVec3("u_emissive", emissive);
+    world_arena_shader_.SetFloat("u_alpha", alpha);
+    world_arena_shader_.SetVec3("u_finish_params", finish_params);
+    world_arena_shader_.SetInt("u_surface_mode", surface_mode);
+    mesh.Draw(mode);
+    ++current_telemetry_.draw_calls;
+}
+
+void Renderer::DrawBallIndicators(const BallState& ball, const HeatseekerState& hs,
+                                  const std::array<FrustumPlane, 6>& frustum) {
     const float ball_r = ball.is_beach_ball ? (cfg::BALL_RADIUS * 1.35f) : cfg::BALL_RADIUS;
     const Vec3 base_col = hs.active
                               ? Vec3::Lerp(Vec3{0.35f, 0.90f, 1.0f}, Vec3{1.0f, 0.25f, 0.72f}, hs.intensity)
                               : (ball.is_beach_ball ? Vec3{1.00f, 0.86f, 0.24f} : Vec3{0.86f, 0.94f, 1.0f});
 
-    // 1. Floor projection circle (Z = 2.5 uu)
+    // 1. Floor projection circles (Z = 2.5 uu), culled independently by projected world position
     {
-        float height_frac = std::clamp(ball.pos.z / 1600.0f, 0.0f, 1.0f);
-        float outer_scale = ball_r * (1.05f + 0.25f * height_frac);
-        Mat4 m = Mat4::FromTranslationScale({ball.pos.x, ball.pos.y, 2.5f}, {outer_scale, outer_scale, 1.0f});
-        DrawMeshTransform(indicator_ring_, m, view_proj, base_col, base_col * 0.45f, 0.85f);
+        const float height_frac = std::clamp(ball.pos.z / 1600.0f, 0.0f, 1.0f);
+        const float outer_scale = ball_r * (1.05f + 0.25f * height_frac);
+        const Vec3 outer_pos{ball.pos.x, ball.pos.y, 2.5f};
+        if (IsSphereInFrustum(frustum, outer_pos, std::max(160.0f, outer_scale + 4.0f))) {
+            const Mat4 m = Mat4::FromTranslationScale(outer_pos, {outer_scale, outer_scale, 1.0f});
+            DrawSimpleMesh(indicator_ring_, m, base_col, base_col * 0.45f, 0.85f);
+        }
 
-        float inner_scale = ball_r * std::max(0.18f, 0.85f * (1.0f - height_frac));
-        Mat4 m_in = Mat4::FromTranslationScale({ball.pos.x, ball.pos.y, 2.8f}, {inner_scale, inner_scale, 1.0f});
-        DrawMeshTransform(indicator_ring_, m_in, view_proj, base_col, base_col * 0.55f, 0.65f);
+        const float inner_scale = ball_r * std::max(0.18f, 0.85f * (1.0f - height_frac));
+        const Vec3 inner_pos{ball.pos.x, ball.pos.y, 2.8f};
+        if (IsSphereInFrustum(frustum, inner_pos, std::max(160.0f, inner_scale + 4.0f))) {
+            const Mat4 m_in = Mat4::FromTranslationScale(inner_pos, {inner_scale, inner_scale, 1.0f});
+            DrawSimpleMesh(indicator_ring_, m_in, base_col, base_col * 0.55f, 0.65f);
+        }
     }
 
     // 2. Nearest wall / ceiling indicator when ball is near a boundary
@@ -493,24 +976,25 @@ void Renderer::DrawBallIndicators(const BallState& ball, const HeatseekerState& 
     const float min_d = std::min({dx_wall, dy_wall, dz_ceil});
 
     if (min_d < 1200.0f) {
-        float fade = std::clamp(1.0f - min_d / 1200.0f, 0.15f, 0.85f);
-        float r = ball_r * 0.92f;
+        const float fade = std::clamp(1.0f - min_d / 1200.0f, 0.15f, 0.85f);
+        const float r = ball_r * 0.92f;
+        Vec3 proj_pos{};
+        Quat proj_orient = Quat::Identity();
         if (dz_ceil <= dx_wall && dz_ceil <= dy_wall) {
-            Mat4 m = Mat4::FromTransform({ball.pos.x, ball.pos.y, cfg::ARENA_HEIGHT_Z - 4.0f},
-                                         Quat::FromAxisAngle(Vec3::UnitX(), 3.14159265f), {r, r, 1.0f});
-            DrawMeshTransform(indicator_ring_, m, view_proj, base_col, base_col * 0.35f, fade * 0.7f);
+            proj_pos = {ball.pos.x, ball.pos.y, cfg::ARENA_HEIGHT_Z - 4.0f};
+            proj_orient = Quat::FromAxisAngle(Vec3::UnitX(), 3.14159265f);
         } else if (dx_wall <= dy_wall) {
-            float sign_x = (ball.pos.x >= 0.0f) ? 1.0f : -1.0f;
-            Quat q = Quat::FromAxisAngle(Vec3::UnitY(), sign_x * 1.5707963f);
-            Mat4 m = Mat4::FromTransform({sign_x * (cfg::ARENA_EXTENT_X - 4.0f), ball.pos.y, ball.pos.z},
-                                         q, {r, r, 1.0f});
-            DrawMeshTransform(indicator_ring_, m, view_proj, base_col, base_col * 0.35f, fade * 0.7f);
+            const float sign_x = (ball.pos.x >= 0.0f) ? 1.0f : -1.0f;
+            proj_pos = {sign_x * (cfg::ARENA_EXTENT_X - 4.0f), ball.pos.y, ball.pos.z};
+            proj_orient = Quat::FromAxisAngle(Vec3::UnitY(), sign_x * 1.5707963f);
         } else {
-            float sign_y = (ball.pos.y >= 0.0f) ? 1.0f : -1.0f;
-            Quat q = Quat::FromAxisAngle(Vec3::UnitX(), -sign_y * 1.5707963f);
-            Mat4 m = Mat4::FromTransform({ball.pos.x, sign_y * (cfg::ARENA_EXTENT_Y - 4.0f), ball.pos.z},
-                                         q, {r, r, 1.0f});
-            DrawMeshTransform(indicator_ring_, m, view_proj, base_col, base_col * 0.35f, fade * 0.7f);
+            const float sign_y = (ball.pos.y >= 0.0f) ? 1.0f : -1.0f;
+            proj_pos = {ball.pos.x, sign_y * (cfg::ARENA_EXTENT_Y - 4.0f), ball.pos.z};
+            proj_orient = Quat::FromAxisAngle(Vec3::UnitX(), -sign_y * 1.5707963f);
+        }
+        if (IsSphereInFrustum(frustum, proj_pos, 160.0f)) {
+            const Mat4 m = Mat4::FromTransform(proj_pos, proj_orient, {r, r, 1.0f});
+            DrawSimpleMesh(indicator_ring_, m, base_col, base_col * 0.35f, fade * 0.7f);
         }
     }
 }
@@ -520,7 +1004,8 @@ void Renderer::RenderScene(const PhysicsSnapshot& snap,
                            const Camera& cam,
                            float time_sec,
                            const std::array<BoostPadState, cfg::NUM_BOOST_PADS>* boost_pads) {
-    if (!ready_ || fbo_ == 0) {
+    const bool direct = (res_scale_ >= 0.999f);
+    if (!ready_ || (!direct && fbo_ == 0)) {
         return;
     }
 
@@ -529,27 +1014,50 @@ void Renderer::RenderScene(const PhysicsSnapshot& snap,
 
     const float aspect = static_cast<float>(win_w_) / static_cast<float>(std::max(1, win_h_));
 
-    // Bind offscreen FBO at scaled internal resolution
-    gl::BindFramebuffer(GL_FRAMEBUFFER, fbo_);
-    gl::Disable(GL_SCISSOR_TEST);
-    gl::Viewport(0, 0, fbo_w_, fbo_h_);
-    DrawScenePass(snap, match, cam, time_sec, aspect, boost_pads);
-    BlitFboToScreen();
+    if (direct) {
+        gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+        gl::Disable(GL_SCISSOR_TEST);
+        gl::Viewport(0, 0, win_w_, win_h_);
+        DrawScenePass(snap, match, cam, time_sec, aspect, boost_pads);
+        gl::Disable(GL_DEPTH_TEST);
+        gl::Disable(GL_CULL_FACE);
+        gl::Disable(GL_SCISSOR_TEST);
+        gl::Viewport(0, 0, win_w_, win_h_);
+    } else {
+        gl::BindFramebuffer(GL_FRAMEBUFFER, fbo_);
+        gl::Disable(GL_SCISSOR_TEST);
+        gl::Viewport(0, 0, fbo_w_, fbo_h_);
+        DrawScenePass(snap, match, cam, time_sec, aspect, boost_pads);
+#if defined(__ANDROID__)
+        {
+            const GLenum att = GL_DEPTH_ATTACHMENT;
+            ::glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
+        }
+#endif
+        BlitFboToScreen();
+    }
 
     current_telemetry_.active_particles = static_cast<uint32_t>(particles_.ActiveCount());
     last_telemetry_ = current_telemetry_;
 }
 
 void Renderer::BeginMultiView() {
-    if (!ready_ || fbo_ == 0) {
+    const bool direct = (res_scale_ >= 0.999f);
+    if (!ready_ || (!direct && fbo_ == 0)) {
         return;
     }
     current_telemetry_ = FrameTelemetry{};
     active_shader_ = 0;
 
-    gl::BindFramebuffer(GL_FRAMEBUFFER, fbo_);
-    gl::Disable(GL_SCISSOR_TEST);
-    gl::Viewport(0, 0, fbo_w_, fbo_h_);
+    if (direct) {
+        gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+        gl::Disable(GL_SCISSOR_TEST);
+        gl::Viewport(0, 0, win_w_, win_h_);
+    } else {
+        gl::BindFramebuffer(GL_FRAMEBUFFER, fbo_);
+        gl::Disable(GL_SCISSOR_TEST);
+        gl::Viewport(0, 0, fbo_w_, fbo_h_);
+    }
     gl::ClearColor(0.02f, 0.03f, 0.05f, 1.0f);
     gl::Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     gl::Enable(GL_SCISSOR_TEST);
@@ -561,36 +1069,64 @@ void Renderer::RenderViewport(const PhysicsSnapshot& snap,
                               float time_sec,
                               const ViewportRect& vp,
                               const std::array<BoostPadState, cfg::NUM_BOOST_PADS>* boost_pads) {
-    if (!ready_ || fbo_ == 0 || vp.w <= 0 || vp.h <= 0) {
+    const bool direct = (res_scale_ >= 0.999f);
+    if (!ready_ || (!direct && fbo_ == 0) || vp.w <= 0 || vp.h <= 0) {
         return;
     }
 
-    const int gl_y = win_h_ - (vp.y + vp.h);
-    const float sx = static_cast<float>(fbo_w_) / static_cast<float>(std::max(1, win_w_));
-    const float sy = static_cast<float>(fbo_h_) / static_cast<float>(std::max(1, win_h_));
+    if (direct) {
+        const int gl_x = std::clamp(vp.x, 0, std::max(0, win_w_ - 1));
+        const int gl_y = std::clamp(win_h_ - (vp.y + vp.h), 0, std::max(0, win_h_ - 1));
+        const int gl_w = std::clamp(vp.w, 1, std::max(1, win_w_ - gl_x));
+        const int gl_h = std::clamp(vp.h, 1, std::max(1, win_h_ - gl_y));
 
-    const int fx0 = std::clamp(static_cast<int>(std::round(static_cast<float>(vp.x) * sx)), 0, std::max(0, fbo_w_ - 1));
-    const int fx1 = std::clamp(static_cast<int>(std::round(static_cast<float>(vp.x + vp.w) * sx)), fx0 + 1, fbo_w_);
-    const int fy0 = std::clamp(static_cast<int>(std::round(static_cast<float>(gl_y) * sy)), 0, std::max(0, fbo_h_ - 1));
-    const int fy1 = std::clamp(static_cast<int>(std::round(static_cast<float>(gl_y + vp.h) * sy)), fy0 + 1, fbo_h_);
-    const int fw = std::max(1, fx1 - fx0);
-    const int fh = std::max(1, fy1 - fy0);
+        gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+        gl::Enable(GL_SCISSOR_TEST);
+        gl::Scissor(gl_x, gl_y, gl_w, gl_h);
+        gl::Viewport(gl_x, gl_y, gl_w, gl_h);
+    } else {
+        const int gl_y = win_h_ - (vp.y + vp.h);
+        const float sx = static_cast<float>(fbo_w_) / static_cast<float>(std::max(1, win_w_));
+        const float sy = static_cast<float>(fbo_h_) / static_cast<float>(std::max(1, win_h_));
 
-    gl::BindFramebuffer(GL_FRAMEBUFFER, fbo_);
-    gl::Enable(GL_SCISSOR_TEST);
-    gl::Scissor(fx0, fy0, fw, fh);
-    gl::Viewport(fx0, fy0, fw, fh);
+        const int fx0 = std::clamp(static_cast<int>(std::round(static_cast<float>(vp.x) * sx)), 0, std::max(0, fbo_w_ - 1));
+        const int fx1 = std::clamp(static_cast<int>(std::round(static_cast<float>(vp.x + vp.w) * sx)), fx0 + 1, fbo_w_);
+        const int fy0 = std::clamp(static_cast<int>(std::round(static_cast<float>(gl_y) * sy)), 0, std::max(0, fbo_h_ - 1));
+        const int fy1 = std::clamp(static_cast<int>(std::round(static_cast<float>(gl_y + vp.h) * sy)), fy0 + 1, fbo_h_);
+        const int fw = std::max(1, fx1 - fx0);
+        const int fh = std::max(1, fy1 - fy0);
+
+        gl::BindFramebuffer(GL_FRAMEBUFFER, fbo_);
+        gl::Enable(GL_SCISSOR_TEST);
+        gl::Scissor(fx0, fy0, fw, fh);
+        gl::Viewport(fx0, fy0, fw, fh);
+    }
 
     const float aspect = static_cast<float>(vp.w) / static_cast<float>(std::max(1, vp.h));
     DrawScenePass(snap, match, cam, time_sec, aspect, boost_pads);
 }
 
 void Renderer::EndMultiView() {
-    if (!ready_ || fbo_ == 0) {
+    const bool direct = (res_scale_ >= 0.999f);
+    if (!ready_ || (!direct && fbo_ == 0)) {
         return;
     }
-    gl::Disable(GL_SCISSOR_TEST);
-    BlitFboToScreen();
+
+    if (direct) {
+        gl::Disable(GL_DEPTH_TEST);
+        gl::Disable(GL_CULL_FACE);
+        gl::Disable(GL_SCISSOR_TEST);
+        gl::Viewport(0, 0, win_w_, win_h_);
+    } else {
+        gl::Disable(GL_SCISSOR_TEST);
+#if defined(__ANDROID__)
+        {
+            const GLenum att = GL_DEPTH_ATTACHMENT;
+            ::glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
+        }
+#endif
+        BlitFboToScreen();
+    }
 
     current_telemetry_.active_particles = static_cast<uint32_t>(particles_.ActiveCount());
     last_telemetry_ = current_telemetry_;
@@ -658,36 +1194,24 @@ void Renderer::RenderCarPreviewViewport(const CarLoadout& loadout,
     case BoostStyle::DarkMatter: boost_col = {0.68f, 0.22f, 0.98f}; break;
     }
 
-    world_shader_.Use();
-    // Explicitly reset arena/pad/pattern/time uniforms so arena shader modes never leak into Car Builder previews
-    world_shader_.SetInt("u_surface_mode", 0);
-    world_shader_.SetFloat("u_time", 0.0f);
-    world_shader_.SetInt("u_is_car_body", 0);
-    world_shader_.SetInt("u_has_decal", 0);
-    world_shader_.SetInt("u_decal_tint_mode", 0);
-    world_shader_.SetVec3("u_cam_pos", cam_pos);
-    world_shader_.SetVec3("u_light_dir", Vec3{0.45f, -0.35f, 0.82f}.Normalized());
-    world_shader_.SetVec3("u_light_color", Vec3{0.96f, 0.97f, 1.00f});
-    world_shader_.SetVec3("u_ambient_low", is_blue ? Vec3{0.10f, 0.16f, 0.26f} : Vec3{0.24f, 0.14f, 0.10f});
-    world_shader_.SetVec3("u_ambient_high", Vec3{0.42f, 0.48f, 0.56f});
+    const Vec3 light_dir_norm = Vec3{0.45f, -0.35f, 0.82f}.Normalized();
+    const Vec3 light_color{0.96f, 0.97f, 1.00f};
+    const Vec3 ambient_low = is_blue ? Vec3{0.10f, 0.16f, 0.26f} : Vec3{0.24f, 0.14f, 0.10f};
+    const Vec3 ambient_high{0.42f, 0.48f, 0.56f};
+
+    active_shader_ = 0;
+    UseShader(world_simple_shader_);
+    UploadPassUniforms(world_simple_shader_, view_proj, cam_pos, light_dir_norm,
+                       light_color, ambient_low, ambient_high);
 
     // 1. Sleek glowing showroom pedestal ring under the car
     const Mat4 ring_model = Mat4::FromTranslationScale(Vec3{0.0f, 0.0f, 1.0f}, Vec3{82.0f, 82.0f, 1.0f});
-    DrawMeshTransform(indicator_ring_, ring_model, view_proj, team_col * 0.85f, team_col * 0.25f, 1.0f);
+    DrawSimpleMesh(indicator_ring_, ring_model, team_col * 0.85f, team_col * 0.25f, 1.0f);
 
-    // 2. Real 3D car body mesh with live decal, paint finish, primary & accent colors
+    // 2. All 4 styled 3D wheels (including Octane staggered rear tires)
     const size_t body_idx = static_cast<size_t>(loadout.body) % cosmetics::NUM_CAR_BODIES;
     const size_t wheel_idx = static_cast<size_t>(loadout.wheels) % cosmetics::NUM_WHEEL_STYLES;
     const size_t topper_idx = static_cast<size_t>(loadout.topper) % cosmetics::NUM_TOPPER_STYLES;
-    const DecalEntry& decal = decals_.Get(loadout.decal_index);
-    const Quat car_orient = Quat::Identity();
-    const Mat4 car_model = Mat4::FromTransform(car_pos, car_orient);
-
-    DrawMeshTransform(car_bodies_[body_idx], car_model, view_proj, team_col, Vec3::Zero(), 1.0f,
-                      GL_TRIANGLES, decal.tex_id, decal.tint_with_accent,
-                      accent_col, finish_params, is_pearlescent, true);
-
-    // 3. All 4 styled 3D wheels (including Octane staggered rear tires)
     static constexpr std::array<Vec3, 4> kPreviewWheelOffsets = {{
         { 38.0f,  30.5f, 10.5f},
         { 38.0f, -30.5f, 10.5f},
@@ -708,10 +1232,11 @@ void Renderer::RenderCarPreviewViewport(const CarLoadout& loadout,
         }
         const Vec3 world_wheel_pos = car_pos + local_off;
         const Mat4 wheel_model = Mat4::FromTransform(world_wheel_pos, spin_q, wheel_scale);
-        DrawMeshTransform(wheels_[wheel_idx], wheel_model, view_proj, wheel_tint, wheel_emissive, 1.0f);
+        DrawSimpleMesh(wheels_[wheel_idx], wheel_model, wheel_tint, wheel_emissive, 1.0f);
     }
 
-    // 4. Roof topper if equipped
+    // 3. Roof topper if equipped
+    const Quat car_orient = Quat::Identity();
     if (loadout.topper != TopperStyle::None && topper_idx < toppers_.size()) {
         const Vec3 mount_world = car_pos + mesh_gen::TopperMountPos(loadout.body);
         const Mat4 topper_model = Mat4::FromTransform(mount_world, car_orient);
@@ -723,10 +1248,10 @@ void Renderer::RenderCarPreviewViewport(const CarLoadout& loadout,
                                     ? (accent_col * 0.72f)
                                     : ((loadout.topper == TopperStyle::Crown) ? Vec3{0.25f, 0.18f, 0.02f}
                                                                               : Vec3::Zero());
-        DrawMeshTransform(toppers_[topper_idx], topper_model, view_proj, t_tint, t_emissive, 1.0f);
+        DrawSimpleMesh(toppers_[topper_idx], topper_model, t_tint, t_emissive, 1.0f);
     }
 
-    // 5. Subtle boost exhaust accent behind the car reflecting chosen BoostStyle
+    // 4. Subtle boost exhaust accent behind the car reflecting chosen BoostStyle
     const float flame_pulse = 0.90f + 0.10f * std::sin(time_sec * 14.0f + phase_offset);
     const Mat4 flame_outer = Mat4::FromTranslationScale(
         car_pos + Vec3{-60.0f, 0.0f, 14.0f},
@@ -734,9 +1259,23 @@ void Renderer::RenderCarPreviewViewport(const CarLoadout& loadout,
     const Mat4 flame_core = Mat4::FromTranslationScale(
         car_pos + Vec3{-55.0f, 0.0f, 14.0f},
         Vec3{7.5f * flame_pulse, 2.8f, 2.8f});
-    DrawMeshTransform(unit_sphere_, flame_outer, view_proj, boost_col, boost_col * 0.55f, 1.0f);
-    DrawMeshTransform(unit_sphere_, flame_core, view_proj, Vec3{0.92f, 0.96f, 1.0f}, boost_col * 0.45f, 1.0f);
+    DrawSimpleMesh(unit_sphere_, flame_outer, boost_col, boost_col * 0.55f, 1.0f);
+    DrawSimpleMesh(unit_sphere_, flame_core, Vec3{0.92f, 0.96f, 1.0f}, boost_col * 0.45f, 1.0f);
 
+    // 5. Real 3D car body mesh with live decal, paint finish, primary & accent colors
+    UseShader(world_car_shader_);
+    UploadPassUniforms(world_car_shader_, view_proj, cam_pos, light_dir_norm,
+                       light_color, ambient_low, ambient_high);
+    world_car_shader_.SetInt("u_decal_tex", 0);
+    const DecalEntry& decal = decals_.Get(loadout.decal_index);
+    const Mat4 car_model = Mat4::FromTransform(car_pos, car_orient);
+    GLuint bound_decal = 0;
+    DrawCarMesh(car_bodies_[body_idx], car_model, team_col, Vec3::Zero(),
+                decal.tex_id, decal.tint_with_accent, accent_col, finish_params,
+                is_pearlescent, bound_decal);
+
+    gl::BindVertexArray(0);
+    gl::BindTexture(GL_TEXTURE_2D, 0);
     gl::Disable(GL_SCISSOR_TEST);
     gl::Disable(GL_DEPTH_TEST);
     gl::Disable(GL_CULL_FACE);
@@ -749,12 +1288,14 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
                              float time_sec,
                              float aspect,
                              const std::array<BoostPadState, cfg::NUM_BOOST_PADS>* boost_pads) {
-    float dt = (last_time_sec_ > 0.0f) ? std::clamp(time_sec - last_time_sec_, 0.0f, 0.05f) : (1.0f / 60.0f);
+    const float dt = (last_time_sec_ > 0.0f) ? std::clamp(time_sec - last_time_sec_, 0.0f, 0.05f) : (1.0f / 60.0f);
     last_time_sec_ = time_sec;
 
     const Mat4 view = cam.ViewMatrix();
     const Mat4 proj = cam.ProjectionMatrix(aspect);
     const Mat4 view_proj = proj * view;
+    const auto frustum = ExtractFrustumPlanes<FrustumPlane>(view_proj);
+    const Vec3 cam_pos = cam.Position();
 
     gl::Enable(GL_DEPTH_TEST);
     gl::DepthFunc(GL_LESS);
@@ -764,71 +1305,45 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
     gl::FrontFace(GL_CCW);
     gl::Disable(GL_BLEND);
 
-    // Dynamic per-arena sky & lighting palette (zero extra draw calls!)
+    // Dynamic per-arena sky & lighting palette
     const cosmetics::ArenaPalette pal = cosmetics::GetArenaPalette(arena_theme_);
+    const Vec3 light_dir_norm = pal.light_dir.NormalizedSafe(Vec3{0.0f, 0.0f, 1.0f});
     gl::ClearColor(pal.sky_color.x, pal.sky_color.y, pal.sky_color.z, 1.0f);
     gl::Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    UseShader(world_shader_);
-    world_shader_.SetFloat("u_time", time_sec);
-    world_shader_.SetVec3("u_cam_pos", cam.Position());
-    world_shader_.SetVec3("u_light_dir", pal.light_dir);
-    world_shader_.SetVec3("u_light_color", pal.light_color);
-    world_shader_.SetVec3("u_ambient_low", pal.ambient_low);
-    world_shader_.SetVec3("u_ambient_high", pal.ambient_high);
-
-    // 1. Arena Floor, Per-Theme 3D Exterior Backdrop & Walls (opaque; Futura Garden walls drawn as glass after scenery)
+    // 1. Arena Floor (zero-branch world_floor_shader_) & Opaque Walls (world_arena_shader_)
     const Mat4 identity = Mat4::Identity();
     const bool glass_walls = (arena_theme_ == ArenaTheme::FuturaGarden);
     const size_t theme_idx = static_cast<size_t>(arena_theme_) % cosmetics::NUM_ARENA_THEMES;
-    DrawMeshTransform(arena_floor_, identity, view_proj, pal.floor_tint, {0.0f, 0.0f, 0.0f}, 1.0f,
-                      GL_TRIANGLES, 0, false, {1.0f, 1.0f, 1.0f}, {0.35f, 32.0f, 0.22f}, false, false, 1);
-    DrawMeshTransform(arena_backdrops_[theme_idx], identity, view_proj, {1.0f, 1.0f, 1.0f},
-                      pal.wall_emissive * 1.4f, 1.0f);
+
+    UseShader(world_floor_shader_);
+    UploadPassUniforms(world_floor_shader_, view_proj, cam_pos, light_dir_norm,
+                       pal.light_color, pal.ambient_low, pal.ambient_high);
+    world_floor_shader_.SetMat4("u_model", identity.Data());
+    world_floor_shader_.SetVec3("u_tint", pal.floor_tint);
+    world_floor_shader_.SetVec3("u_finish_params", {0.35f, 32.0f, 0.22f});
+    arena_floor_.Draw(GL_TRIANGLES);
+    ++current_telemetry_.draw_calls;
+
     if (!glass_walls) {
-        DrawMeshTransform(arena_walls_, identity, view_proj, pal.wall_tint, pal.wall_emissive, 1.0f,
-                          GL_TRIANGLES, 0, false, {1.0f, 1.0f, 1.0f}, {0.35f, 32.0f, 0.22f}, false, false, 2);
+        UseShader(world_arena_shader_);
+        UploadPassUniforms(world_arena_shader_, view_proj, cam_pos, light_dir_norm,
+                           pal.light_color, pal.ambient_low, pal.ambient_high);
+        world_arena_shader_.SetFloat("u_time", time_sec);
+        DrawArenaMesh(arena_walls_, identity, pal.wall_tint, pal.wall_emissive, 1.0f,
+                      GL_TRIANGLES, {0.35f, 32.0f, 0.22f}, 2);
     }
 
-    // 2. Boost Pads (34) with pulsing ring/core glow
-    const auto& pads = boost_pads ? *boost_pads : DefaultBoostPads();
-    for (int i = 0; i < cfg::NUM_BOOST_PADS; ++i) {
-        const auto& pad = pads[i];
-        const bool is_active = (snap.boost_pad_active_mask & (1ULL << i)) != 0;
-        const float base_r = pad.is_large ? 96.0f : 64.0f;
-        const Vec3 base_pos{pad.pos.x, pad.pos.y, 1.5f};
-
-        if (is_active) {
-            Vec3 pad_col = pad.is_large ? Vec3{1.0f, 0.72f, 0.14f} : Vec3{0.96f, 0.80f, 0.28f};
-            DrawMeshTransform(boost_base_, Mat4::FromTranslationScale(base_pos, {base_r, base_r, 1.0f}),
-                              view_proj, pad_col, pad_col * 0.45f, 1.0f,
-                              GL_TRIANGLES, 0, false, {1.0f, 1.0f, 1.0f}, {0.35f, 32.0f, 0.22f}, false, false, 3);
-
-            const float pulse = 0.88f + 0.12f * std::sin(time_sec * 5.2f + static_cast<float>(i) * 0.4f);
-            float orb_r = (pad.is_large ? 36.0f : 18.0f) * pulse;
-            float bob = 6.0f * std::sin(time_sec * 3.5f + static_cast<float>(i) * 0.7f);
-            Vec3 orb_pos{pad.pos.x, pad.pos.y, (pad.is_large ? 44.0f : 26.0f) + bob};
-            DrawMeshTransform(unit_sphere_, Mat4::FromTranslationScale(orb_pos, {orb_r, orb_r, orb_r}),
-                              view_proj, {1.0f, 0.86f, 0.28f}, {0.85f, 0.55f, 0.08f}, 1.0f);
-        } else {
-            DrawMeshTransform(boost_base_, Mat4::FromTranslationScale(base_pos, {base_r, base_r, 1.0f}),
-                              view_proj, {0.22f, 0.24f, 0.28f}, {0.0f, 0.0f, 0.0f}, 1.0f,
-                              GL_TRIANGLES, 0, false, {1.0f, 1.0f, 1.0f}, {0.35f, 32.0f, 0.22f}, false, false, 3);
-        }
-    }
-
-    // 3. Cars + Wheels + Rumble badges (Rocket League authentic Octane/Takumi wheel stance: R = 12.5 uu)
-    static constexpr std::array<Vec3, 4> kWheelOffsets = {{
-        { 38.0f,  30.5f, 10.5f},
-        { 38.0f, -30.5f, 10.5f},
-        {-34.0f,  30.5f, 10.5f},
-        {-34.0f, -30.5f, 10.5f}
-    }};
-
+    // 2. Car visibility & animation update
     const bool apply_tilt = (match.phase != MatchPhase::MainMenu &&
                              match.phase != MatchPhase::MatchOver &&
                              match.phase != MatchPhase::ReplayPlayback);
     const float steer_alpha = (dt > 0.0f) ? (1.0f - std::exp(-16.0f * dt)) : 1.0f;
+
+    std::array<bool, cfg::MAX_CARS> car_visible{};
+    std::array<bool, cfg::MAX_CARS> car_magnetizer{};
+    std::array<Quat, cfg::MAX_CARS> car_body_orient{};
+    bool any_car_visible = false;
 
     for (uint8_t i = 0; i < snap.num_cars && i < cfg::MAX_CARS; ++i) {
         const CarState& car = snap.cars[i];
@@ -836,28 +1351,26 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
             continue;
         }
 
-        const CarLoadout& lo = match.car_loadouts[i];
-        const size_t body_idx = static_cast<size_t>(lo.body) % cosmetics::NUM_CAR_BODIES;
-        const size_t wheel_idx = static_cast<size_t>(lo.wheels) % cosmetics::NUM_WHEEL_STYLES;
-        const size_t topper_idx = static_cast<size_t>(lo.topper) % cosmetics::NUM_TOPPER_STYLES;
+        const Mat3 basis = car.orient.ToMat3();
+        const float fwd_speed = car.vel.Dot(basis.Forward());
+        wheel_spin_angles_[i] += (fwd_speed / 12.5f) * dt;
+        const float yaw_rate = car.on_ground ? car.ang_vel.Dot(basis.Up()) : 0.0f;
+        const float target_steer = std::clamp(yaw_rate * 0.16f, -0.45f, 0.45f);
+        wheel_steer_angles_[i] += (target_steer - wheel_steer_angles_[i]) * steer_alpha;
 
-        Vec3 team_col = cosmetics::PrimaryColor(lo, car.team);
-        const Vec3 accent_col = cosmetics::AccentColor(lo);
-        const Vec3 finish_params = cosmetics::FinishShaderParams(lo.finish);
-        const bool is_pearlescent = (lo.finish == PaintFinish::Pearlescent);
-        Vec3 emissive{0.0f, 0.0f, 0.0f};
+        const bool has_mag = (match.phase == MatchPhase::ActivePlay &&
+                              match.rumble.slots[i].item_active &&
+                              (match.rumble.slots[i].held_item == RumbleItem::Magnetizer ||
+                               match.rumble.slots[i].target_car_id == -2));
+        car_magnetizer[i] = has_mag;
 
-        if (car.power_hitter_active) {
-            float pulse = 0.5f + 0.5f * std::sin(time_sec * 16.0f);
-            team_col = Vec3::Lerp(team_col, Vec3{0.35f, 1.0f, 0.92f}, 0.55f);
-            emissive = Vec3{0.12f, 0.45f, 0.42f} * (0.6f + 0.4f * pulse);
-        } else if (car.disruptor_active) {
-            float pulse = 0.5f + 0.5f * std::sin(time_sec * 20.0f);
-            team_col = Vec3::Lerp(team_col, Vec3{0.96f, 0.18f, 0.92f}, 0.65f);
-            emissive = Vec3{0.45f, 0.05f, 0.42f} * (0.6f + 0.4f * pulse);
+        const float cull_radius = has_mag ? 160.0f : 110.0f;
+        if (!IsSphereInFrustum(frustum, car.pos, cull_radius)) {
+            continue;
         }
+        car_visible[i] = true;
+        any_car_visible = true;
 
-        // Visual-only suspension pitch/roll tilt on body, topper, and Rumble spikes (never in MainMenu/Garage)
         Quat body_orient = car.orient;
         if (apply_tilt) {
             const float pitch_rad = std::clamp(car_visual_tilts_[i].x, -0.25f, 0.25f);
@@ -866,23 +1379,71 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
                 body_orient = car.orient * Quat::FromEuler(pitch_rad, 0.0f, roll_rad);
             }
         }
+        car_body_orient[i] = body_orient;
+    }
 
-        // Resolve decal texture (built-in or custom PNG/BMP)
-        const DecalEntry& decal = decals_.Get(lo.decal_index);
+    // 3. Car Bodies (world_car_shader_)
+    if (any_car_visible) {
+        UseShader(world_car_shader_);
+        UploadPassUniforms(world_car_shader_, view_proj, cam_pos, light_dir_norm,
+                           pal.light_color, pal.ambient_low, pal.ambient_high);
+        world_car_shader_.SetInt("u_decal_tex", 0);
+        GLuint bound_decal = 0;
 
-        const Mat4 car_model = Mat4::FromTransform(car.pos, body_orient);
-        DrawMeshTransform(car_bodies_[body_idx], car_model, view_proj, team_col, emissive, 1.0f,
-                          GL_TRIANGLES, decal.tex_id, decal.tint_with_accent,
-                          accent_col, finish_params, is_pearlescent, true);
+        for (uint8_t i = 0; i < snap.num_cars && i < cfg::MAX_CARS; ++i) {
+            if (!car_visible[i]) {
+                continue;
+            }
+            const CarState& car = snap.cars[i];
+            const CarLoadout& lo = match.car_loadouts[i];
+            const size_t body_idx = static_cast<size_t>(lo.body) % cosmetics::NUM_CAR_BODIES;
 
-        // Styled wheels grounded on chassis plane (car.orient), with front-wheel steering yaw before spin
+            Vec3 team_col = cosmetics::PrimaryColor(lo, car.team);
+            const Vec3 accent_col = cosmetics::AccentColor(lo);
+            const Vec3 finish_params = cosmetics::FinishShaderParams(lo.finish);
+            const bool is_pearlescent = (lo.finish == PaintFinish::Pearlescent);
+            Vec3 emissive{0.0f, 0.0f, 0.0f};
+
+            if (car.power_hitter_active) {
+                const float pulse = 0.5f + 0.5f * std::sin(time_sec * 16.0f);
+                team_col = Vec3::Lerp(team_col, Vec3{0.35f, 1.0f, 0.92f}, 0.55f);
+                emissive = Vec3{0.12f, 0.45f, 0.42f} * (0.6f + 0.4f * pulse);
+            } else if (car.disruptor_active) {
+                const float pulse = 0.5f + 0.5f * std::sin(time_sec * 20.0f);
+                team_col = Vec3::Lerp(team_col, Vec3{0.96f, 0.18f, 0.92f}, 0.65f);
+                emissive = Vec3{0.45f, 0.05f, 0.42f} * (0.6f + 0.4f * pulse);
+            }
+
+            const DecalEntry& decal = decals_.Get(lo.decal_index);
+            const Mat4 car_model = Mat4::FromTransform(car.pos, car_body_orient[i]);
+            DrawCarMesh(car_bodies_[body_idx], car_model, team_col, emissive,
+                        decal.tex_id, decal.tint_with_accent, accent_col, finish_params,
+                        is_pearlescent, bound_decal);
+        }
+    }
+
+    // 4. Simple Opaque Meshes (world_simple_shader_): Wheels, Toppers, Spikes, Magnetizer Aura, Ball, Backdrop
+    UseShader(world_simple_shader_);
+    UploadPassUniforms(world_simple_shader_, view_proj, cam_pos, light_dir_norm,
+                       pal.light_color, pal.ambient_low, pal.ambient_high);
+
+    static constexpr std::array<Vec3, 4> kWheelOffsets = {{
+        { 38.0f,  30.5f, 10.5f},
+        { 38.0f, -30.5f, 10.5f},
+        {-34.0f,  30.5f, 10.5f},
+        {-34.0f, -30.5f, 10.5f}
+    }};
+
+    for (uint8_t i = 0; i < snap.num_cars && i < cfg::MAX_CARS; ++i) {
+        if (!car_visible[i]) {
+            continue;
+        }
+        const CarState& car = snap.cars[i];
+        const CarLoadout& lo = match.car_loadouts[i];
+        const size_t wheel_idx = static_cast<size_t>(lo.wheels) % cosmetics::NUM_WHEEL_STYLES;
+        const size_t topper_idx = static_cast<size_t>(lo.topper) % cosmetics::NUM_TOPPER_STYLES;
+        const Vec3 accent_col = cosmetics::AccentColor(lo);
         const bool is_octane = (lo.body == CarBodyId::Octane);
-        const Mat3 basis = car.orient.ToMat3();
-        const float fwd_speed = car.vel.Dot(basis.Forward());
-        wheel_spin_angles_[i] += (fwd_speed / 12.5f) * dt;
-        const float yaw_rate = car.on_ground ? car.ang_vel.Dot(basis.Up()) : 0.0f;
-        const float target_steer = std::clamp(yaw_rate * 0.16f, -0.45f, 0.45f);
-        wheel_steer_angles_[i] += (target_steer - wheel_steer_angles_[i]) * steer_alpha;
 
         const Quat spin_q = Quat::FromAxisAngle(Vec3::UnitY(), wheel_spin_angles_[i]);
         const Quat steer_q = Quat::FromAxisAngle(Vec3::UnitZ(), wheel_steer_angles_[i]);
@@ -892,7 +1453,6 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
             Vec3 local_off = kWheelOffsets[w];
             Vec3 wheel_scale{1.0f, 1.0f, 1.0f};
             if (is_octane && w >= 2) {
-                // Rear wheels: R = 14.5 uu (1.16x), wider 1.18x, raised +2.0 uu so bottom touches ground cleanly
                 wheel_scale = {1.16f, 1.18f, 1.16f};
                 local_off.z += 2.0f;
                 local_off.y = (local_off.y > 0.0f) ? 31.8f : -31.8f;
@@ -900,14 +1460,13 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
             const Vec3 world_wheel_pos = car.pos + car.orient.RotateVec(local_off);
             const Quat wheel_orient = (w < 2) ? (car.orient * steer_q * spin_q) : (car.orient * spin_q);
             const Mat4 wheel_model = Mat4::FromTransform(world_wheel_pos, wheel_orient, wheel_scale);
-            DrawMeshTransform(wheels_[wheel_idx], wheel_model, view_proj, wheel_tint, wheel_emissive, 1.0f);
+            DrawSimpleMesh(wheels_[wheel_idx], wheel_model, wheel_tint, wheel_emissive, 1.0f);
         }
 
-        // Roof Topper attachment (tracks tilted body_orient)
         if (lo.topper != TopperStyle::None && topper_idx < toppers_.size()) {
             const Vec3 mount_local = mesh_gen::TopperMountPos(lo.body);
-            const Vec3 mount_world = car.pos + body_orient.RotateVec(mount_local);
-            const Mat4 topper_model = Mat4::FromTransform(mount_world, body_orient);
+            const Vec3 mount_world = car.pos + car_body_orient[i].RotateVec(mount_local);
+            const Mat4 topper_model = Mat4::FromTransform(mount_world, car_body_orient[i]);
             const bool tinted_topper = (lo.topper == TopperStyle::Halo ||
                                         lo.topper == TopperStyle::TopHat ||
                                         lo.topper == TopperStyle::Mohawk);
@@ -916,26 +1475,23 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
                                         ? (accent_col * 0.72f)
                                         : ((lo.topper == TopperStyle::Crown) ? Vec3{0.25f, 0.18f, 0.02f}
                                                                              : Vec3{0.0f, 0.0f, 0.0f});
-            DrawMeshTransform(toppers_[topper_idx], topper_model, view_proj, t_tint, t_emissive, 1.0f);
+            DrawSimpleMesh(toppers_[topper_idx], topper_model, t_tint, t_emissive, 1.0f);
         }
 
-        // Rumble Spikes attachment (tracks tilted body_orient)
         if (car.has_spikes) {
-            DrawMeshTransform(spikes_, car_model, view_proj, {0.92f, 0.95f, 1.0f}, {0.22f, 0.25f, 0.30f}, 1.0f);
+            const Mat4 car_model = Mat4::FromTransform(car.pos, car_body_orient[i]);
+            DrawSimpleMesh(spikes_, car_model, {0.92f, 0.95f, 1.0f}, {0.22f, 0.25f, 0.30f}, 1.0f);
         }
 
-        // Rumble target ring if match rumble has active Magnetizer
-        if (match.phase == MatchPhase::ActivePlay && match.rumble.slots[i].item_active &&
-            (match.rumble.slots[i].held_item == RumbleItem::Magnetizer ||
-             match.rumble.slots[i].target_car_id == -2)) {
-            Mat4 aura = Mat4::FromTranslationScale(car.pos + Vec3{0, 0, 12}, {150.0f, 150.0f, 1.0f});
-            DrawMeshTransform(indicator_ring_, aura, view_proj, {0.35f, 0.85f, 1.0f}, {0.2f, 0.5f, 0.7f}, 1.0f);
+        if (car_magnetizer[i]) {
+            const Mat4 aura = Mat4::FromTranslationScale(car.pos + Vec3{0, 0, 12}, {150.0f, 150.0f, 1.0f});
+            DrawSimpleMesh(indicator_ring_, aura, {0.35f, 0.85f, 1.0f}, {0.2f, 0.5f, 0.7f}, 1.0f);
         }
     }
 
-    // 4. Ball (hidden after goal explosion during GoalScored celebration)
+    // Ball (hidden after goal explosion during GoalScored celebration)
     const bool hide_exploded_ball = (match.phase == MatchPhase::GoalScored);
-    if (!hide_exploded_ball) {
+    if (!hide_exploded_ball && IsSphereInFrustum(frustum, snap.ball.pos, 135.0f)) {
         Vec3 ball_tint{1.0f, 1.0f, 1.0f};
         Vec3 ball_emissive{0.05f, 0.05f, 0.06f};
 
@@ -943,47 +1499,126 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
             ball_tint = Vec3{0.58f, 0.90f, 1.0f};
             ball_emissive = Vec3{0.22f, 0.52f, 0.68f};
         } else if (snap.heatseeker.active) {
-            Vec3 cool_col = (snap.heatseeker.target_team == Team::Orange)
-                                ? Vec3{0.35f, 0.88f, 1.0f}
-                                : Vec3{1.0f, 0.55f, 0.18f};
-            Vec3 hot_col{1.0f, 0.20f, 0.72f};
-            float k = std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f);
+            const Vec3 cool_col = (snap.heatseeker.target_team == Team::Orange)
+                                      ? Vec3{0.35f, 0.88f, 1.0f}
+                                      : Vec3{1.0f, 0.55f, 0.18f};
+            const Vec3 hot_col{1.0f, 0.20f, 0.72f};
+            const float k = std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f);
             ball_tint = Vec3::Lerp(cool_col, hot_col, k);
             ball_emissive = Vec3::Lerp(cool_col * 0.25f, Vec3{0.95f, 0.25f, 0.70f}, k);
         }
 
         const Mat4 ball_model = Mat4::FromTransform(snap.ball.pos, snap.ball.orient);
         if (snap.ball.is_beach_ball) {
-            DrawMeshTransform(beach_ball_, ball_model, view_proj, ball_tint,
-                              snap.ball.is_frozen ? ball_emissive : Vec3{0.08f, 0.08f, 0.06f}, 1.0f);
+            DrawSimpleMesh(beach_ball_, ball_model, ball_tint,
+                           snap.ball.is_frozen ? ball_emissive : Vec3{0.08f, 0.08f, 0.06f}, 1.0f);
         } else {
-            DrawMeshTransform(ball_, ball_model, view_proj, ball_tint, ball_emissive, 1.0f);
+            DrawSimpleMesh(ball_, ball_model, ball_tint, ball_emissive, 1.0f);
         }
     }
 
-    // 5. Translucent overlays: Ceiling grid, Circular Ball Indicators, Particles
+    // Per-theme 3D Exterior Backdrop (drawn after interior opaque meshes for early-Z rejection)
+    DrawSimpleMesh(arena_backdrops_[theme_idx], identity, {1.0f, 1.0f, 1.0f},
+                   pal.wall_emissive * 1.4f, 1.0f);
+
+    // 5. Instanced Boost Pads (<= 2 draw calls total: 1 bases + 1 active orbs)
+    int base_count = 0;
+    int orb_count = 0;
+    const auto& pads = boost_pads ? *boost_pads : DefaultBoostPads();
+    for (int i = 0; i < cfg::NUM_BOOST_PADS; ++i) {
+        const auto& pad = pads[i];
+        const bool is_active = (snap.boost_pad_active_mask & (1ULL << i)) != 0;
+        const float base_r = pad.is_large ? 96.0f : 64.0f;
+        const Vec3 base_pos{pad.pos.x, pad.pos.y, 1.5f};
+
+        if (IsSphereInFrustum(frustum, base_pos, 105.0f)) {
+            const Vec3 pad_col = is_active
+                                     ? (pad.is_large ? Vec3{1.0f, 0.72f, 0.14f} : Vec3{0.96f, 0.80f, 0.28f})
+                                     : Vec3{0.22f, 0.24f, 0.28f};
+            const Vec3 pad_emissive = is_active ? (pad_col * 0.45f) : Vec3{0.0f, 0.0f, 0.0f};
+            scratch_boost_bases_[base_count++] = {base_pos, {base_r, base_r, 1.0f}, pad_col, pad_emissive};
+        }
+
+        if (is_active) {
+            const float pulse = 0.88f + 0.12f * std::sin(time_sec * 5.2f + static_cast<float>(i) * 0.4f);
+            const float orb_r = (pad.is_large ? 36.0f : 18.0f) * pulse;
+            const float bob = 6.0f * std::sin(time_sec * 3.5f + static_cast<float>(i) * 0.7f);
+            const Vec3 orb_pos{pad.pos.x, pad.pos.y, (pad.is_large ? 44.0f : 26.0f) + bob};
+            if (IsSphereInFrustum(frustum, orb_pos, 55.0f)) {
+                scratch_boost_orbs_[orb_count++] = {
+                    orb_pos, {orb_r, orb_r, orb_r}, {1.0f, 0.86f, 0.28f}, {0.85f, 0.55f, 0.08f}};
+            }
+        }
+    }
+
+    if (base_count > 0 || orb_count > 0) {
+        UseShader(boost_instanced_shader_);
+        UploadPassUniforms(boost_instanced_shader_, view_proj, cam_pos, light_dir_norm,
+                           pal.light_color, pal.ambient_low, pal.ambient_high);
+        boost_instanced_shader_.SetFloat("u_time", time_sec);
+
+        if (base_count > 0) {
+            boost_instanced_shader_.SetInt("u_is_pad_base", 1);
+            gl::BindBuffer(GL_ARRAY_BUFFER, boost_base_inst_vbo_);
+            gl::BufferData(GL_ARRAY_BUFFER,
+                           static_cast<GLsizeiptr>(cfg::NUM_BOOST_PADS * sizeof(BoostInstance)),
+                           nullptr, GL_DYNAMIC_DRAW);
+            gl::BufferSubData(GL_ARRAY_BUFFER, 0,
+                              static_cast<GLsizeiptr>(base_count * static_cast<int>(sizeof(BoostInstance))),
+                              scratch_boost_bases_.data());
+            gl::BindBuffer(GL_ARRAY_BUFFER, 0);
+            boost_base_.DrawInstanced(base_count);
+            ++current_telemetry_.draw_calls;
+        }
+
+        if (orb_count > 0) {
+            boost_instanced_shader_.SetInt("u_is_pad_base", 0);
+            gl::BindBuffer(GL_ARRAY_BUFFER, boost_orb_inst_vbo_);
+            gl::BufferData(GL_ARRAY_BUFFER,
+                           static_cast<GLsizeiptr>(cfg::NUM_BOOST_PADS * sizeof(BoostInstance)),
+                           nullptr, GL_DYNAMIC_DRAW);
+            gl::BufferSubData(GL_ARRAY_BUFFER, 0,
+                              static_cast<GLsizeiptr>(orb_count * static_cast<int>(sizeof(BoostInstance))),
+                              scratch_boost_orbs_.data());
+            gl::BindBuffer(GL_ARRAY_BUFFER, 0);
+            unit_sphere_.DrawInstanced(orb_count);
+            ++current_telemetry_.draw_calls;
+        }
+    }
+
+    // 6. Translucent overlays: Glass Walls (backface-culled!), Ceiling Grid, Ball Indicators, Particles
     gl::Enable(GL_BLEND);
     gl::BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     gl::DepthMask(GL_FALSE);
+
+    if (glass_walls) {
+        UseShader(world_glass_shader_);
+        UploadPassUniforms(world_glass_shader_, view_proj, cam_pos, light_dir_norm,
+                           pal.light_color, pal.ambient_low, pal.ambient_high);
+        world_glass_shader_.SetMat4("u_model", identity.Data());
+        world_glass_shader_.SetVec3("u_emissive", Vec3{0.05f, 0.11f, 0.14f});
+        world_glass_shader_.SetFloat("u_alpha", 0.24f);
+        world_glass_shader_.SetVec3("u_finish_params", {0.48f, 48.0f, 0.38f});
+        arena_walls_.Draw(GL_TRIANGLES);
+        ++current_telemetry_.draw_calls;
+
+        UseShader(world_arena_shader_);
+        UploadPassUniforms(world_arena_shader_, view_proj, cam_pos, light_dir_norm,
+                           pal.light_color, pal.ambient_low, pal.ambient_high);
+        world_arena_shader_.SetFloat("u_time", time_sec);
+    } else {
+        UseShader(world_arena_shader_);
+    }
+    DrawArenaMesh(arena_ceiling_grid_, identity, pal.ceiling_color, pal.ceiling_emissive,
+                  0.46f, GL_LINES, {0.35f, 32.0f, 0.22f}, 4);
+
     gl::Disable(GL_CULL_FACE);
 
-    // Futura Garden translucent frosted-glass walls (lets botanical exterior shine through!)
-    if (glass_walls) {
-        DrawMeshTransform(arena_walls_, identity, view_proj, Vec3{0.82f, 0.94f, 1.00f},
-                          Vec3{0.05f, 0.11f, 0.14f}, 0.24f,
-                          GL_TRIANGLES, 0, false, {1.0f, 1.0f, 1.0f}, {0.48f, 48.0f, 0.38f}, false, false, 2);
-    }
-
-    // Arena ceiling dome lattice tinted to active theme
-    DrawMeshTransform(arena_ceiling_grid_, identity, view_proj, pal.ceiling_color, pal.ceiling_emissive,
-                      0.46f, GL_LINES, 0, false, {1.0f, 1.0f, 1.0f}, {0.35f, 32.0f, 0.22f}, false, false, 4);
-
-    // Circular Ball Indicators on floor & nearest wall/ceiling
     if (!hide_exploded_ball) {
-        DrawBallIndicators(snap.ball, snap.heatseeker, view_proj);
+        UseShader(world_simple_shader_);
+        DrawBallIndicators(snap.ball, snap.heatseeker, frustum);
     }
 
-    // Fixed-pool instanced particles
     particles_.Render(cam, view_proj);
     if (particles_.LastDrawCalls() > 0) {
         current_telemetry_.draw_calls += particles_.LastDrawCalls();
@@ -994,6 +1629,8 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
         }
     }
 
+    gl::BindVertexArray(0);
+    gl::BindTexture(GL_TEXTURE_2D, 0);
     gl::DepthMask(GL_TRUE);
     gl::Enable(GL_CULL_FACE);
     gl::Disable(GL_BLEND);

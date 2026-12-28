@@ -351,6 +351,7 @@ RL_TEST(Platform_SynthAudioRenderSamples) {
 
 RL_TEST(Platform_InputBindingsAndSettingsRoundTrip) {
     rl::UserSettings settings{};
+    RL_ASSERT_NEAR(settings.resolution_scale, 1.0f, 1e-6f);
     // Default bindings intentionally share W/S and A/D across ground and air
     RL_ASSERT(rl::InputManager::AreBindingsValid(settings.bindings));
     RL_ASSERT_EQ(settings.bindings.throttle_fwd.scancode, settings.bindings.pitch_down.scancode);
@@ -1789,7 +1790,7 @@ RL_TEST(Platform_RendererBudgetInstancedParticlesAndSdfUi) {
 
     // 1. Single-player RenderScene budget check
     renderer.RenderScene(snap, match, cam, 1.0f);
-    RL_ASSERT(renderer.LastFrameTelemetry().draw_calls <= 140u);
+    RL_ASSERT(renderer.LastFrameTelemetry().draw_calls <= 55u);
     RL_ASSERT(renderer.Particles().LastDrawCalls() >= 1u);
     RL_ASSERT(renderer.Particles().LastDrawCalls() <= 2u);
 
@@ -2094,6 +2095,114 @@ RL_TEST(Platform_GamepadOnlyNavigationFlowAndP1Lock) {
 
     SDL_JoystickDetachVirtual(vidx1);
     SDL_JoystickDetachVirtual(vidx0);
+    SDL_GL_DeleteContext(ctx);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+}
+
+RL_TEST(Platform_DefaultResolutionScaleAndFboBypassBudget) {
+    // 1. Default resolution_scale must unconditionally be 1.0f
+    const rl::UserSettings defaults{};
+    RL_ASSERT_EQ(defaults.resolution_scale, 1.0f);
+
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+        std::printf("  [skip] SDL_Init(SDL_INIT_VIDEO) unavailable in headless env: %s\n", SDL_GetError());
+        return;
+    }
+
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
+
+    constexpr int kWinW = 1280;
+    constexpr int kWinH = 800;
+    SDL_Window* win = SDL_CreateWindow("rl_res_scale_budget_test",
+                                       SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                                       kWinW, kWinH,
+                                       SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    if (!win) {
+        std::printf("  [skip] SDL_CreateWindow unavailable in headless env: %s\n", SDL_GetError());
+        SDL_Quit();
+        return;
+    }
+
+    SDL_GLContext ctx = SDL_GL_CreateContext(win);
+    if (!ctx) {
+        std::printf("  [skip] OpenGL 3.3 Core context unavailable: %s\n", SDL_GetError());
+        SDL_DestroyWindow(win);
+        SDL_Quit();
+        return;
+    }
+
+    SDL_GL_MakeCurrent(win, ctx);
+    RL_ASSERT(rl::gl::LoadFunctions());
+
+    rl::Renderer renderer;
+    RL_ASSERT(renderer.Initialize(kWinW, kWinH, 1.00f));
+    RL_ASSERT(renderer.IsReady());
+    RL_ASSERT_EQ(renderer.FboWidth(), kWinW);
+    RL_ASSERT_EQ(renderer.FboHeight(), kWinH);
+
+    rl::PhysicsSnapshot snap{};
+    snap.num_cars = 6;
+    for (uint8_t i = 0; i < 6; ++i) {
+        snap.cars[i].id = i;
+        snap.cars[i].team = (i < 3) ? rl::Team::Blue : rl::Team::Orange;
+        snap.cars[i].is_human = (i == 0);
+        snap.cars[i].pos = {static_cast<float>((i % 3) - 1) * 420.0f,
+                            (i < 3) ? -1200.0f : 1200.0f,
+                            rl::cfg::CAR_RESTING_Z};
+        snap.cars[i].vel = {0.0f, (i < 3) ? 1200.0f : -1200.0f, 0.0f};
+        snap.cars[i].orient = rl::Quat::FromEuler(0.0f, (i < 3) ? 1.5707963f : -1.5707963f, 0.0f);
+        snap.cars[i].boost = 75.0f;
+    }
+    snap.ball.pos = {0.0f, 0.0f, rl::cfg::BALL_RADIUS};
+    snap.boost_pad_active_mask = 0x3FFFFFFFFULL;
+
+    rl::MatchState match{};
+    match.phase = rl::MatchPhase::ActivePlay;
+    for (uint8_t i = 0; i < 6; ++i) {
+        match.car_loadouts[i].body = static_cast<rl::CarBodyId>(i % rl::cosmetics::NUM_CAR_BODIES);
+    }
+
+    rl::Camera cam;
+    cam.Reset(snap.cars[0].pos, snap.cars[0].orient, snap.ball.pos);
+
+    // 2. 1.00f (FBO bypass) renders cleanly with <= 55 draw calls
+    renderer.RenderScene(snap, match, cam, 1.0f);
+    RL_ASSERT_EQ(rl::gl::GetError(), static_cast<GLenum>(GL_NO_ERROR));
+    RL_ASSERT(renderer.LastFrameTelemetry().draw_calls <= 55u);
+
+    // 3. 0.50f (FBO scaled) renders cleanly with <= 55 draw calls
+    renderer.Resize(kWinW, kWinH, 0.50f);
+    RL_ASSERT_EQ(renderer.FboWidth(), 640);
+    RL_ASSERT_EQ(renderer.FboHeight(), 400);
+    renderer.RenderScene(snap, match, cam, 1.5f);
+    RL_ASSERT_EQ(rl::gl::GetError(), static_cast<GLenum>(GL_NO_ERROR));
+    RL_ASSERT(renderer.LastFrameTelemetry().draw_calls <= 55u);
+
+    // 4. 0.75f (FBO scaled) renders cleanly with <= 55 draw calls
+    renderer.Resize(kWinW, kWinH, 0.75f);
+    RL_ASSERT_EQ(renderer.FboWidth(), 960);
+    RL_ASSERT_EQ(renderer.FboHeight(), 600);
+    renderer.RenderScene(snap, match, cam, 2.0f);
+    RL_ASSERT_EQ(rl::gl::GetError(), static_cast<GLenum>(GL_NO_ERROR));
+    RL_ASSERT(renderer.LastFrameTelemetry().draw_calls <= 55u);
+
+    // 5. Return to 1.00f (FBO bypass restored) renders cleanly with <= 55 draw calls
+    renderer.Resize(kWinW, kWinH, 1.00f);
+    RL_ASSERT_EQ(renderer.FboWidth(), kWinW);
+    RL_ASSERT_EQ(renderer.FboHeight(), kWinH);
+    renderer.RenderScene(snap, match, cam, 2.5f);
+    RL_ASSERT_EQ(rl::gl::GetError(), static_cast<GLenum>(GL_NO_ERROR));
+    RL_ASSERT(renderer.LastFrameTelemetry().draw_calls <= 55u);
+
+    renderer.Shutdown();
     SDL_GL_DeleteContext(ctx);
     SDL_DestroyWindow(win);
     SDL_Quit();

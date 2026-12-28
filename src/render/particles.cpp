@@ -9,20 +9,22 @@ namespace rl {
 namespace {
 constexpr const char* kParticleVertSrc = R"GLSL(
 #version 330 core
-layout(location = 0) in vec2 a_corner;
-layout(location = 1) in vec3 i_pos;
-layout(location = 2) in float i_size;
-layout(location = 3) in vec4 i_col;
+// RL_EXPLICIT_PRECISION
+precision highp float;
+layout(location = 0) in highp vec2 a_corner;
+layout(location = 1) in highp vec3 i_pos;
+layout(location = 2) in highp float i_size;
+layout(location = 3) in mediump vec4 i_col;
 
-uniform mat4 u_view_proj;
-uniform vec3 u_cam_right;
-uniform vec3 u_cam_up;
+uniform highp mat4 u_view_proj;
+uniform highp vec3 u_cam_right;
+uniform highp vec3 u_cam_up;
 
-out vec4 v_col;
-out vec2 v_uv;
+out mediump vec4 v_col;
+out mediump vec2 v_uv;
 
 void main() {
-    vec3 world_pos = i_pos + u_cam_right * (a_corner.x * i_size) + u_cam_up * (a_corner.y * i_size);
+    highp vec3 world_pos = i_pos + u_cam_right * (a_corner.x * i_size) + u_cam_up * (a_corner.y * i_size);
     v_col = i_col;
     v_uv = a_corner * 0.5 + 0.5;
     gl_Position = u_view_proj * vec4(world_pos, 1.0);
@@ -31,15 +33,17 @@ void main() {
 
 constexpr const char* kParticleFragSrc = R"GLSL(
 #version 330 core
-in vec4 v_col;
-in vec2 v_uv;
-out vec4 frag_color;
+// RL_EXPLICIT_PRECISION
+precision mediump float;
+in mediump vec4 v_col;
+in mediump vec2 v_uv;
+out mediump vec4 frag_color;
 
 void main() {
-    vec2 d = v_uv * 2.0 - 1.0;
-    float r2 = dot(d, d);
+    mediump vec2 d = v_uv * 2.0 - 1.0;
+    mediump float r2 = dot(d, d);
     if (r2 > 1.0) discard;
-    float soft = 1.0 - r2;
+    mediump float soft = 1.0 - r2;
     frag_color = vec4(v_col.rgb, v_col.a * soft * soft);
 }
 )GLSL";

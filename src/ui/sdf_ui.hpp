@@ -84,6 +84,7 @@ private:
     GLuint quad_vbo_ = 0;
     GLuint instance_vbo_ = 0;
     Shader shader_;
+    Shader flat_shader_;
     bool ready_ = false;
     int win_w_ = 1280;
     int win_h_ = 720;

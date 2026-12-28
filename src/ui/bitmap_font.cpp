@@ -127,14 +127,16 @@ bool TryReadFileBytes(const char* path, std::vector<uint8_t>& out) {
 
 constexpr const char* kUiVertSrc = R"GLSL(
 #version 330 core
-layout(location = 0) in vec2 a_pos;
-layout(location = 1) in vec2 a_uv;
-layout(location = 2) in vec4 a_col;
+// RL_EXPLICIT_PRECISION
+precision highp float;
+layout(location = 0) in highp vec2 a_pos;
+layout(location = 1) in highp vec2 a_uv;
+layout(location = 2) in mediump vec4 a_col;
 
-uniform mat4 u_ortho;
+uniform highp mat4 u_ortho;
 
-out vec2 v_uv;
-out vec4 v_col;
+out highp vec2 v_uv;
+out mediump vec4 v_col;
 
 void main() {
     v_uv = a_uv;
@@ -145,15 +147,17 @@ void main() {
 
 constexpr const char* kUiFragSrc = R"GLSL(
 #version 330 core
-in vec2 v_uv;
-in vec4 v_col;
+// RL_EXPLICIT_PRECISION
+precision mediump float;
+in highp vec2 v_uv;
+in mediump vec4 v_col;
 
 uniform sampler2D u_atlas;
 
-out vec4 frag_color;
+out mediump vec4 frag_color;
 
 void main() {
-    vec4 texel = texture(u_atlas, v_uv);
+    mediump vec4 texel = texture(u_atlas, v_uv);
     frag_color = vec4(v_col.rgb, v_col.a * texel.a);
 }
 )GLSL";

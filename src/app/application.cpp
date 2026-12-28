@@ -442,6 +442,9 @@ bool Application::Initialize(int width, int height) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 
     window_ = SDL_CreateWindow(
@@ -460,6 +463,9 @@ bool Application::Initialize(int width, int height) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
 
     window_ = SDL_CreateWindow(
         "vroomGL (C++20 / OpenGL 3.3)",
@@ -719,6 +725,37 @@ int Application::Run() {
 
     const double perf_freq = static_cast<double>(SDL_GetPerformanceFrequency());
     Uint64 prev_counter = SDL_GetPerformanceCounter();
+#if defined(__ANDROID__)
+    float perf_log_accum_sec = 0.0f;
+    double perf_cpu_accum_ms = 0.0;
+    double perf_swap_accum_ms = 0.0;
+    uint32_t perf_frame_count = 0;
+    auto swap_and_log_android_perf = [&](MatchPhase phase, Uint64 frame_start_counter) noexcept {
+        const Uint64 pre_swap_counter = SDL_GetPerformanceCounter();
+        SDL_GL_SwapWindow(window_);
+        const Uint64 post_swap_counter = SDL_GetPerformanceCounter();
+        const double cpu_ms = static_cast<double>(pre_swap_counter - frame_start_counter) * 1000.0 / perf_freq;
+        const double swap_ms = static_cast<double>(post_swap_counter - pre_swap_counter) * 1000.0 / perf_freq;
+        perf_cpu_accum_ms += cpu_ms;
+        perf_swap_accum_ms += swap_ms;
+        ++perf_frame_count;
+        if (perf_log_accum_sec >= 1.0f && perf_frame_count > 0) {
+            const double inv_n = 1.0 / static_cast<double>(perf_frame_count);
+            SDL_Log("[vroomGL-Perf] phase=%d res=%.2f fps=%.1f ms=%.2f cpu=%.2f swap=%.2f draws=%u",
+                    static_cast<int>(phase),
+                    settings_.resolution_scale,
+                    fps_smooth_,
+                    frame_ms_smooth_,
+                    perf_cpu_accum_ms * inv_n,
+                    perf_swap_accum_ms * inv_n,
+                    static_cast<unsigned>(renderer_.LastFrameTelemetry().draw_calls));
+            perf_log_accum_sec = (perf_log_accum_sec >= 2.0f) ? 0.0f : (perf_log_accum_sec - 1.0f);
+            perf_cpu_accum_ms = 0.0;
+            perf_swap_accum_ms = 0.0;
+            perf_frame_count = 0;
+        }
+    };
+#endif
 
     while (running_) {
         const Uint64 now_counter = SDL_GetPerformanceCounter();
@@ -733,6 +770,9 @@ int Application::Run() {
         const float inst_fps = (frame_dt_f > 1e-5f) ? (1.0f / frame_dt_f) : 60.0f;
         frame_ms_smooth_ = frame_ms_smooth_ * 0.92f + inst_ms * 0.08f;
         fps_smooth_ = fps_smooth_ * 0.92f + inst_fps * 0.08f;
+#if defined(__ANDROID__)
+        perf_log_accum_sec += frame_dt_f;
+#endif
 
         // 1. Poll SDL events
         if (suppress_motion_frames_ > 0) {
@@ -1176,7 +1216,11 @@ int Application::Run() {
             }
 
             UpdateCursorLock();
+#if defined(__ANDROID__)
+            swap_and_log_android_perf(match_state.phase, now_counter);
+#else
             SDL_GL_SwapWindow(window_);
+#endif
             continue;
         }
 
@@ -1587,7 +1631,11 @@ int Application::Run() {
         }
 
         UpdateCursorLock();
+#if defined(__ANDROID__)
+        swap_and_log_android_perf(match_state.phase, now_counter);
+#else
         SDL_GL_SwapWindow(window_);
+#endif
     }
 
     SaveSettingsToDisk();

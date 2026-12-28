@@ -633,11 +633,7 @@ struct InputBindings {
 
 struct UserSettings {
     InputBindings bindings{};
-#if defined(__ANDROID__)
-    float resolution_scale = 0.50f; // 0.5f default on mobile for smooth FPS on low-end GPUs
-#else
     float resolution_scale = 1.0f; // 0.5f, 0.75f, 1.0f
-#endif
     bool vsync = true;
     float master_volume = 0.75f;
     GameMode last_mode = GameMode::Soccar;
