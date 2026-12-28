@@ -1,9 +1,13 @@
 #include "ui/bitmap_font.hpp"
 #include "render/camera.hpp"
+#if defined(__ANDROID__)
+#include <SDL.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <vector>
 
@@ -82,6 +86,31 @@ bool TryReadFileBytes(const char* path, std::vector<uint8_t>& out) {
     if (!path || path[0] == '\0') {
         return false;
     }
+#if defined(__ANDROID__)
+    const char* rel = path;
+    if (std::strncmp(path, "assets/", 7) == 0) {
+        rel = path + 7;
+    }
+    SDL_RWops* rw = SDL_RWFromFile(rel, "rb");
+    if (!rw) {
+        rw = SDL_RWFromFile(path, "rb");
+    }
+    if (rw) {
+        const Sint64 sz = SDL_RWsize(rw);
+        if (sz > 0 && sz <= 16 * 1024 * 1024) {
+            out.resize(static_cast<size_t>(sz));
+            const size_t got = SDL_RWread(rw, out.data(), 1, static_cast<size_t>(sz));
+            SDL_RWclose(rw);
+            if (got == static_cast<size_t>(sz)) {
+                return true;
+            }
+            out.clear();
+        } else {
+            SDL_RWclose(rw);
+        }
+    }
+    return false;
+#else
     std::ifstream ifs(path, std::ios::binary | std::ios::ate);
     if (!ifs.is_open()) {
         return false;
@@ -93,6 +122,7 @@ bool TryReadFileBytes(const char* path, std::vector<uint8_t>& out) {
     ifs.seekg(0, std::ios::beg);
     out.resize(static_cast<size_t>(sz));
     return static_cast<bool>(ifs.read(reinterpret_cast<char*>(out.data()), sz));
+#endif
 }
 
 constexpr const char* kUiVertSrc = R"GLSL(

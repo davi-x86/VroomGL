@@ -1,11 +1,111 @@
 #pragma once
 
-// Strictly include ONLY SDL2 and GL/glcorearb.h (never SDL_opengl.h, GL/gl.h, or GL/glext.h).
+// Strictly include ONLY SDL2 and GL/glcorearb.h (or GLES3/gl3.h on Android).
+#if defined(__ANDROID__)
+#include <SDL.h>
+#include <GLES3/gl3.h>
+#else
 #include <SDL2/SDL.h>
 #include <GL/glcorearb.h>
+#endif
 
 namespace rl::gl {
 
+#if defined(__ANDROID__)
+// OpenGL ES 3.0 types missing from GLES3/gl3.h
+using PFNGLPOLYGONMODEPROC = void (*)(GLenum, GLenum);
+using PFNGLCLEARDEPTHPROC = void (*)(double);
+
+inline bool LoadFunctions() noexcept { return true; }
+inline bool IsLoaded() noexcept { return true; }
+
+// State / Clear / Draw
+inline const auto GetError = ::glGetError;
+inline const auto GetString = ::glGetString;
+inline const auto GetIntegerv = ::glGetIntegerv;
+inline const auto Enable = ::glEnable;
+inline const auto Disable = ::glDisable;
+inline const auto BlendFunc = ::glBlendFunc;
+inline const auto BlendEquation = ::glBlendEquation;
+inline const auto DepthFunc = ::glDepthFunc;
+inline const auto DepthMask = ::glDepthMask;
+inline const auto CullFace = ::glCullFace;
+inline const auto FrontFace = ::glFrontFace;
+inline void PolygonMode(GLenum /*face*/, GLenum /*mode*/) noexcept {}
+inline const auto LineWidth = ::glLineWidth;
+inline const auto Viewport = ::glViewport;
+inline const auto Scissor = ::glScissor;
+inline const auto ClearColor = ::glClearColor;
+inline void ClearDepth(double d) noexcept { ::glClearDepthf(static_cast<GLfloat>(d)); }
+inline const auto Clear = ::glClear;
+inline const auto DrawArrays = ::glDrawArrays;
+inline const auto DrawElements = ::glDrawElements;
+inline const auto DrawArraysInstanced = ::glDrawArraysInstanced;
+inline const auto DrawElementsInstanced = ::glDrawElementsInstanced;
+
+// Buffers & Vertex Arrays
+inline const auto GenBuffers = ::glGenBuffers;
+inline const auto DeleteBuffers = ::glDeleteBuffers;
+inline const auto BindBuffer = ::glBindBuffer;
+inline const auto BufferData = ::glBufferData;
+inline const auto BufferSubData = ::glBufferSubData;
+inline const auto GenVertexArrays = ::glGenVertexArrays;
+inline const auto DeleteVertexArrays = ::glDeleteVertexArrays;
+inline const auto BindVertexArray = ::glBindVertexArray;
+inline const auto EnableVertexAttribArray = ::glEnableVertexAttribArray;
+inline const auto DisableVertexAttribArray = ::glDisableVertexAttribArray;
+inline const auto VertexAttribPointer = ::glVertexAttribPointer;
+inline const auto VertexAttribDivisor = ::glVertexAttribDivisor;
+
+// Shaders & Programs
+inline const auto CreateShader = ::glCreateShader;
+inline const auto DeleteShader = ::glDeleteShader;
+inline const auto ShaderSource = ::glShaderSource;
+inline const auto CompileShader = ::glCompileShader;
+inline const auto GetShaderiv = ::glGetShaderiv;
+inline const auto GetShaderInfoLog = ::glGetShaderInfoLog;
+inline const auto CreateProgram = ::glCreateProgram;
+inline const auto DeleteProgram = ::glDeleteProgram;
+inline const auto AttachShader = ::glAttachShader;
+inline const auto LinkProgram = ::glLinkProgram;
+inline const auto UseProgram = ::glUseProgram;
+inline const auto GetProgramiv = ::glGetProgramiv;
+inline const auto GetProgramInfoLog = ::glGetProgramInfoLog;
+inline const auto GetUniformLocation = ::glGetUniformLocation;
+inline const auto Uniform1i = ::glUniform1i;
+inline const auto Uniform1f = ::glUniform1f;
+inline const auto Uniform2f = ::glUniform2f;
+inline const auto Uniform3f = ::glUniform3f;
+inline const auto Uniform4f = ::glUniform4f;
+inline const auto UniformMatrix3fv = ::glUniformMatrix3fv;
+inline const auto UniformMatrix4fv = ::glUniformMatrix4fv;
+
+// Textures & Pixel Readback
+inline const auto GenTextures = ::glGenTextures;
+inline const auto DeleteTextures = ::glDeleteTextures;
+inline const auto BindTexture = ::glBindTexture;
+inline const auto ActiveTexture = ::glActiveTexture;
+inline const auto TexImage2D = ::glTexImage2D;
+inline const auto TexSubImage2D = ::glTexSubImage2D;
+inline const auto TexParameteri = ::glTexParameteri;
+inline const auto PixelStorei = ::glPixelStorei;
+inline const auto GenerateMipmap = ::glGenerateMipmap;
+inline const auto ReadPixels = ::glReadPixels;
+
+// Framebuffers & Renderbuffers
+inline const auto GenFramebuffers = ::glGenFramebuffers;
+inline const auto DeleteFramebuffers = ::glDeleteFramebuffers;
+inline const auto BindFramebuffer = ::glBindFramebuffer;
+inline const auto FramebufferTexture2D = ::glFramebufferTexture2D;
+inline const auto GenRenderbuffers = ::glGenRenderbuffers;
+inline const auto DeleteRenderbuffers = ::glDeleteRenderbuffers;
+inline const auto BindRenderbuffer = ::glBindRenderbuffer;
+inline const auto RenderbufferStorage = ::glRenderbufferStorage;
+inline const auto FramebufferRenderbuffer = ::glFramebufferRenderbuffer;
+inline const auto CheckFramebufferStatus = ::glCheckFramebufferStatus;
+inline const auto BlitFramebuffer = ::glBlitFramebuffer;
+inline const auto DrawBuffers = ::glDrawBuffers;
+#else
 bool LoadFunctions() noexcept;
 bool IsLoaded() noexcept;
 
@@ -95,5 +195,6 @@ extern PFNGLFRAMEBUFFERRENDERBUFFERPROC FramebufferRenderbuffer;
 extern PFNGLCHECKFRAMEBUFFERSTATUSPROC CheckFramebufferStatus;
 extern PFNGLBLITFRAMEBUFFERPROC BlitFramebuffer;
 extern PFNGLDRAWBUFFERSPROC DrawBuffers;
+#endif // __ANDROID__
 
 } // namespace rl::gl

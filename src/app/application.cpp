@@ -1,4 +1,5 @@
 #include "app/application.hpp"
+#include "ai/bot_controller.hpp"
 #include "core/constants.hpp"
 #include "core/cosmetics.hpp"
 #include "game/match_manager.hpp"
@@ -397,6 +398,30 @@ void Application::SaveSeasonToDisk() const {
 
 bool Application::Initialize(int width, int height) {
     Shutdown();
+#if defined(__ANDROID__)
+    if (const char* base = SDL_AndroidGetInternalStoragePath()) {
+        const std::string dir(base);
+        settings_path_ = dir + "/settings.cfg";
+        season_path_ = dir + "/season.cfg";
+        // Copy neural bot policy from APK assets into internal storage once so pure C++ NNPolicy can fread it.
+        const std::string policy_dst = dir + "/rl_policy.bin";
+        if (SDL_RWops* src = SDL_RWFromFile("artifacts/rl_policy.bin", "rb")) {
+            const Sint64 sz = SDL_RWsize(src);
+            if (sz > 0 && sz < 8 * 1024 * 1024) {
+                std::vector<uint8_t> buf(static_cast<size_t>(sz));
+                const size_t got = SDL_RWread(src, buf.data(), 1, buf.size());
+                if (got == buf.size()) {
+                    if (std::FILE* fp = std::fopen(policy_dst.c_str(), "wb")) {
+                        (void)std::fwrite(buf.data(), 1, buf.size(), fp);
+                        std::fclose(fp);
+                        (void)BotController::LoadNeuralPolicy(policy_dst.c_str());
+                    }
+                }
+            }
+            SDL_RWclose(src);
+        }
+    }
+#endif
     win_w_ = std::max(320, width);
     win_h_ = std::max(240, height);
     LoadSettingsFromDisk();
@@ -411,6 +436,25 @@ bool Application::Initialize(int width, int height) {
     }
     sdl_initialized_ = true;
 
+#if defined(__ANDROID__)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+
+    window_ = SDL_CreateWindow(
+        "vroomGL",
+        SDL_WINDOWPOS_UNDEFINED,
+        SDL_WINDOWPOS_UNDEFINED,
+        win_w_,
+        win_h_,
+        SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_SHOWN);
+    if (window_) {
+        SDL_GetWindowSize(window_, &win_w_, &win_h_);
+    }
+#else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
@@ -424,6 +468,7 @@ bool Application::Initialize(int width, int height) {
         win_w_,
         win_h_,
         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN);
+#endif
 
     if (!window_) {
         std::fprintf(stderr, "[Application] SDL_CreateWindow failed: %s\n", SDL_GetError());
@@ -1360,6 +1405,45 @@ int Application::Run() {
         const MenuAction menu_act = menu_hud_.UpdateAndDrawMenu(
             font_, win_w_, win_h_, input_, settings_, match_manager_->Config(),
             match_state, &renderer_.Decals(), frame_dt_f, &audio_, &season_);
+#if defined(__ANDROID__)
+        input_.SetTouchWindowSize(win_w_, win_h_);
+        const bool show_touch_controls =
+            !menu_hud_.IsMenuOpen() &&
+            !menu_hud_.IsLoading() &&
+            match_state.phase != MatchPhase::MainMenu &&
+            match_state.phase != MatchPhase::MatchOver &&
+            !input_.HasController();
+        input_.SetTouchControlsEnabled(show_touch_controls);
+        if (show_touch_controls) {
+            const auto& ts = input_.GetTouchOverlayState();
+            const float wf = static_cast<float>(win_w_);
+            const float hf = static_cast<float>(win_h_);
+            auto draw_btn = [&](float cx_n, float cy_n, float r_n, const char* lbl,
+                                bool down, float r, float g, float b) {
+                const float cx = cx_n * wf;
+                const float cy = cy_n * hf;
+                const float rad = r_n * std::min(wf, hf);
+                const float a = down ? 0.56f : 0.24f;
+                font_.DrawRect(cx - rad, cy - rad, rad * 2.0f, rad * 2.0f, r, g, b, a);
+                font_.DrawTextCentered(cx, cy - 6.0f, 1.15f, lbl, 1.0f, 1.0f, 1.0f, down ? 1.0f : 0.85f);
+            };
+            // Floating virtual thumbstick base & knob
+            const float sox = ts.stick_origin_x * wf;
+            const float soy = ts.stick_origin_y * hf;
+            const float srad = 0.105f * wf;
+            font_.DrawRect(sox - srad, soy - srad, srad * 2.0f, srad * 2.0f, 0.2f, 0.6f, 1.0f, ts.stick_active ? 0.22f : 0.12f);
+            const float kox = sox + ts.stick_x * srad * 0.72f;
+            const float koy = soy + ts.stick_y * srad * 0.72f;
+            const float krad = srad * 0.38f;
+            font_.DrawRect(kox - krad, koy - krad, krad * 2.0f, krad * 2.0f, 0.85f, 0.94f, 1.0f, ts.stick_active ? 0.72f : 0.42f);
+            // Right action cluster + top corners
+            draw_btn(0.89f, 0.76f, 0.105f, "BOOST", ts.boost_down, 1.00f, 0.55f, 0.12f);
+            draw_btn(0.74f, 0.80f, 0.092f, "JUMP",  ts.jump_down,  0.18f, 0.78f, 1.00f);
+            draw_btn(0.84f, 0.56f, 0.080f, "SLIDE", ts.slide_down, 0.24f, 0.90f, 0.58f);
+            draw_btn(0.94f, 0.09f, 0.068f, "CAM",   ts.cam_down,   0.70f, 0.82f, 0.96f);
+            draw_btn(0.05f, 0.09f, 0.068f, "||",    ts.pause_down, 0.70f, 0.82f, 0.96f);
+        }
+#endif
         if (menu_hud_.IsLoading()) {
             menu_hud_.DrawLoadingScreen(font_, win_w_, win_h_, frame_dt_f);
         }

@@ -371,6 +371,73 @@ void InputManager::ProcessEvent(const SDL_Event& ev, InputBindings& bindings) no
         OpenAvailableControllers();
         break;
 
+#if defined(__ANDROID__)
+    case SDL_FINGERDOWN: {
+        last_input_gamepad_ = false;
+        const float fx = ev.tfinger.x;
+        const float fy = ev.tfinger.y;
+        if (!touch_controls_enabled_) {
+            mouse_x_ = static_cast<int>(fx * static_cast<float>(touch_win_w_));
+            mouse_y_ = static_cast<int>(fy * static_cast<float>(touch_win_h_));
+            mouse_left_clicked_ = true;
+            click_x_ = mouse_x_;
+            click_y_ = mouse_y_;
+            break;
+        }
+        for (auto& f : touch_fingers_) {
+            if (!f.active || f.id == ev.tfinger.fingerId) {
+                f = TouchFinger{ev.tfinger.fingerId, fx, fy, true};
+                if (!stick_finger_active_ && fx < 0.48f && fy > 0.16f) {
+                    stick_finger_active_ = true;
+                    stick_finger_id_ = ev.tfinger.fingerId;
+                    touch_state_.stick_origin_x = std::clamp(fx, 0.12f, 0.36f);
+                    touch_state_.stick_origin_y = std::clamp(fy, 0.42f, 0.84f);
+                }
+                break;
+            }
+        }
+        UpdateTouchState();
+        break;
+    }
+
+    case SDL_FINGERMOTION: {
+        last_input_gamepad_ = false;
+        const float fx = ev.tfinger.x;
+        const float fy = ev.tfinger.y;
+        if (!touch_controls_enabled_) {
+            mouse_x_ = static_cast<int>(fx * static_cast<float>(touch_win_w_));
+            mouse_y_ = static_cast<int>(fy * static_cast<float>(touch_win_h_));
+            break;
+        }
+        for (auto& f : touch_fingers_) {
+            if (f.active && f.id == ev.tfinger.fingerId) {
+                f.x = fx;
+                f.y = fy;
+                break;
+            }
+        }
+        UpdateTouchState();
+        break;
+    }
+
+    case SDL_FINGERUP: {
+        if (!touch_controls_enabled_) {
+            break;
+        }
+        for (auto& f : touch_fingers_) {
+            if (f.active && f.id == ev.tfinger.fingerId) {
+                f.active = false;
+            }
+        }
+        if (stick_finger_active_ && ev.tfinger.fingerId == stick_finger_id_) {
+            stick_finger_active_ = false;
+            stick_finger_id_ = -1;
+        }
+        UpdateTouchState();
+        break;
+    }
+#endif
+
     case SDL_MOUSEMOTION:
         mouse_x_ = ev.motion.x;
         mouse_y_ = ev.motion.y;
@@ -814,8 +881,81 @@ CarInput InputManager::SamplePlayerInput(uint8_t player_idx,
         }
     }
 
+#if defined(__ANDROID__)
+    if (player_idx == 0u && touch_controls_enabled_) {
+        if (touch_state_.stick_active) {
+            const float mag = std::hypot(touch_state_.stick_x, touch_state_.stick_y);
+            if (mag > 0.14f) {
+                out.steer = std::clamp(out.steer + touch_state_.stick_x, -1.0f, 1.0f);
+                out.throttle = std::clamp(out.throttle - touch_state_.stick_y, -1.0f, 1.0f);
+                out.yaw = std::clamp(out.yaw + touch_state_.stick_x, -1.0f, 1.0f);
+                out.pitch = std::clamp(out.pitch + touch_state_.stick_y, -1.0f, 1.0f);
+            }
+        }
+        if (touch_state_.boost_down) {
+            out.boost = true;
+            if (std::fabs(out.throttle) < 0.05f) {
+                out.throttle = 1.0f;
+            }
+        }
+        if (touch_state_.jump_down) {
+            out.jump = true;
+        }
+        if (touch_state_.slide_down) {
+            out.handbrake = true;
+        }
+    }
+#endif
+
     return out;
 }
+
+#if defined(__ANDROID__)
+void InputManager::UpdateTouchState() noexcept {
+    TouchOverlayState next{};
+    const float max_r = 0.105f;
+    next.stick_origin_x = stick_finger_active_ ? touch_state_.stick_origin_x : 0.16f;
+    next.stick_origin_y = stick_finger_active_ ? touch_state_.stick_origin_y : 0.72f;
+
+    auto hit_circle = [](float fx, float fy, float cx, float cy, float rx, float ry) -> bool {
+        const float dx = (fx - cx) / rx;
+        const float dy = (fy - cy) / ry;
+        return (dx * dx + dy * dy) <= 1.0f;
+    };
+
+    for (const auto& f : touch_fingers_) {
+        if (!f.active) {
+            continue;
+        }
+        if (stick_finger_active_ && f.id == stick_finger_id_) {
+            const float dx = f.x - next.stick_origin_x;
+            const float dy = (f.y - next.stick_origin_y) * (static_cast<float>(touch_win_h_) / static_cast<float>(std::max(1, touch_win_w_)));
+            const float len = std::hypot(dx, dy);
+            const float scale = (len > max_r && len > 1e-5f) ? (max_r / len) : 1.0f;
+            next.stick_active = true;
+            next.stick_x = std::clamp((dx * scale) / max_r, -1.0f, 1.0f);
+            next.stick_y = std::clamp((dy * scale) / max_r, -1.0f, 1.0f);
+            continue;
+        }
+        // Right action cluster + top corner utility buttons (normalized coords)
+        if (hit_circle(f.x, f.y, 0.89f, 0.76f, 0.085f, 0.135f)) next.boost_down = true;
+        if (hit_circle(f.x, f.y, 0.74f, 0.80f, 0.075f, 0.120f)) next.jump_down = true;
+        if (hit_circle(f.x, f.y, 0.84f, 0.56f, 0.068f, 0.110f)) next.slide_down = true;
+        if (hit_circle(f.x, f.y, 0.94f, 0.09f, 0.055f, 0.095f)) next.cam_down = true;
+        if (hit_circle(f.x, f.y, 0.05f, 0.09f, 0.055f, 0.095f)) next.pause_down = true;
+    }
+
+    if (next.cam_down && !prev_touch_cam_down_) {
+        kb_p1_ball_cam_edge_ = true;
+    }
+    if (next.pause_down && !prev_touch_pause_down_) {
+        pause_edge_ = true;
+    }
+    prev_touch_cam_down_ = next.cam_down;
+    prev_touch_pause_down_ = next.pause_down;
+    touch_state_ = next;
+}
+#endif
 
 bool InputManager::ConsumeBallCamToggle() noexcept {
     return ConsumePlayerBallCamToggle(0u, 1u);

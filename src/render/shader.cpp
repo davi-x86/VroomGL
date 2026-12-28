@@ -6,6 +6,19 @@
 namespace rl {
 
 namespace {
+#if defined(__ANDROID__)
+std::string AdaptGlslForEs3(const char* src) {
+    std::string s = src ? src : "";
+    const std::string tag = "#version 330 core";
+    const size_t pos = s.find(tag);
+    if (pos != std::string::npos) {
+        s.replace(pos, tag.size(),
+                  "#version 300 es\nprecision highp float;\nprecision highp int;\n");
+    }
+    return s;
+}
+#endif
+
 GLuint CompileStage(GLenum stage, const char* src, std::string* out_error) {
     GLuint shader = gl::CreateShader(stage);
     if (!shader) {
@@ -14,7 +27,13 @@ GLuint CompileStage(GLenum stage, const char* src, std::string* out_error) {
         }
         return 0;
     }
+#if defined(__ANDROID__)
+    const std::string es_src = AdaptGlslForEs3(src);
+    const char* ptr = es_src.c_str();
+    gl::ShaderSource(shader, 1, &ptr, nullptr);
+#else
     gl::ShaderSource(shader, 1, &src, nullptr);
+#endif
     gl::CompileShader(shader);
 
     GLint status = GL_FALSE;

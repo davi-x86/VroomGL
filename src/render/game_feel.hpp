@@ -5,7 +5,11 @@
 #include "core/types.hpp"
 #include "math/vec3.hpp"
 
+#if defined(__ANDROID__)
+#include <SDL_gamecontroller.h>
+#else
 #include <SDL2/SDL_gamecontroller.h>
+#endif
 
 #include <array>
 #include <cstdint>

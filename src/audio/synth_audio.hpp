@@ -2,7 +2,11 @@
 
 #include "core/types.hpp"
 
+#if defined(__ANDROID__)
+#include <SDL.h>
+#else
 #include <SDL2/SDL.h>
+#endif
 
 #include <array>
 #include <atomic>

@@ -2,7 +2,11 @@
 #include "render/camera.hpp"
 #include "ui/bitmap_font.hpp"
 
+#if defined(__ANDROID__)
+#include <SDL.h>
+#else
 #include <SDL2/SDL.h>
+#endif
 
 #include <algorithm>
 #include <cmath>

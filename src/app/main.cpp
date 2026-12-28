@@ -1,4 +1,7 @@
 #include "app/application.hpp"
+#if defined(__ANDROID__)
+#include <SDL.h>
+#endif
 
 #include <cstdio>
 

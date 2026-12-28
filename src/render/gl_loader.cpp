@@ -1,5 +1,7 @@
 #include "render/gl_loader.hpp"
 
+#if !defined(__ANDROID__)
+
 #include <cstdio>
 
 namespace rl::gl {
@@ -200,3 +202,5 @@ bool IsLoaded() noexcept {
 }
 
 } // namespace rl::gl
+
+#endif // !__ANDROID__
