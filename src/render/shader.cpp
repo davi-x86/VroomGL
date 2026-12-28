@@ -9,6 +9,11 @@ namespace {
 #if defined(__ANDROID__)
 std::string AdaptGlslForEs3(GLenum /*stage*/, const char* src) {
     std::string s = src ? src : "";
+    // Strict GLSL ES 3.0 (Mali / PowerVR / Xclipse) requires #version 300 es on line 1 with no leading newline.
+    const size_t first_non_ws = s.find_first_not_of(" \t\r\n");
+    if (first_non_ws != std::string::npos && first_non_ws > 0) {
+        s.erase(0, first_non_ws);
+    }
     const std::string tag = "#version 330 core";
     const size_t pos = s.find(tag);
     if (pos != std::string::npos) {
@@ -56,6 +61,10 @@ GLuint CompileStage(GLenum stage, const char* src, std::string* out_error) {
             *out_error = std::string(stage == GL_VERTEX_SHADER ? "Vertex" : "Fragment") +
                          " shader compile failed: " + log;
         }
+#if defined(__ANDROID__)
+        SDL_Log("[Shader] %s compile failed: %s",
+                stage == GL_VERTEX_SHADER ? "Vertex" : "Fragment", log.c_str());
+#endif
         gl::DeleteShader(shader);
         return 0;
     }
@@ -132,6 +141,9 @@ bool Shader::CompileFromSource(const char* vert_src, const char* frag_src, std::
         if (out_error) {
             *out_error = "Program link failed: " + log;
         }
+#if defined(__ANDROID__)
+        SDL_Log("[Shader] Program link failed: %s", log.c_str());
+#endif
         gl::DeleteProgram(prog);
         return false;
     }
