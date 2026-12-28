@@ -459,6 +459,7 @@ bool Application::Initialize(int width, int height) {
         SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_SHOWN);
     if (window_) {
         SDL_GetWindowSize(window_, &win_w_, &win_h_);
+        input_.SetTouchWindowSize(win_w_, win_h_);
     }
 #else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -815,6 +816,9 @@ int Application::Run() {
                     win_w_ = std::max(1, ev.window.data1);
                     win_h_ = std::max(1, ev.window.data2);
                     renderer_.Resize(win_w_, win_h_, settings_.resolution_scale);
+#if defined(__ANDROID__)
+                    input_.SetTouchWindowSize(win_w_, win_h_);
+#endif
                 } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
                            ev.window.event == SDL_WINDOWEVENT_MINIMIZED ||
                            ev.window.event == SDL_WINDOWEVENT_HIDDEN) {

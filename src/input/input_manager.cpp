@@ -387,11 +387,20 @@ void InputManager::ProcessEvent(const SDL_Event& ev, InputBindings& bindings) no
         for (auto& f : touch_fingers_) {
             if (!f.active || f.id == ev.tfinger.fingerId) {
                 f = TouchFinger{ev.tfinger.fingerId, fx, fy, true};
-                if (!stick_finger_active_ && fx < 0.48f && fy > 0.16f) {
+                const TouchLayout lay = ComputeTouchLayout(touch_win_w_, touch_win_h_);
+                const float px = fx * static_cast<float>(touch_win_w_);
+                const float py = fy * static_cast<float>(touch_win_h_);
+                // Claim left-half touches below the pause pill as the floating thumbstick.
+                const bool in_pause = (std::fabs(px - lay.pause_cx) <= lay.pause_w * 0.65f &&
+                                       std::fabs(py - lay.pause_cy) <= lay.pause_h * 0.65f);
+                if (!stick_finger_active_ && !in_pause && fx < 0.48f && fy > 0.14f) {
                     stick_finger_active_ = true;
                     stick_finger_id_ = ev.tfinger.fingerId;
-                    touch_state_.stick_origin_x = std::clamp(fx, 0.12f, 0.36f);
-                    touch_state_.stick_origin_y = std::clamp(fy, 0.42f, 0.84f);
+                    const float margin = lay.stick_r * 1.15f;
+                    const float cx = std::clamp(px, margin, static_cast<float>(touch_win_w_) * 0.40f);
+                    const float cy = std::clamp(py, margin + lay.pause_cy, static_cast<float>(touch_win_h_) - margin);
+                    touch_state_.stick_origin_x = cx / static_cast<float>(std::max(1, touch_win_w_));
+                    touch_state_.stick_origin_y = cy / static_cast<float>(std::max(1, touch_win_h_));
                 }
                 break;
             }
@@ -916,38 +925,94 @@ CarInput InputManager::SamplePlayerInput(uint8_t player_idx,
 }
 
 #if defined(__ANDROID__)
+InputManager::TouchLayout InputManager::ComputeTouchLayout(int win_w, int win_h) noexcept {
+    const float wf = static_cast<float>(std::max(320, win_w));
+    const float hf = static_cast<float>(std::max(240, win_h));
+    const float s = std::min(wf, hf); // uniform scale for ANY aspect ratio (16:10, 16:9, 20:9)
+
+    TouchLayout lay{};
+    const float edge_x = std::max(24.0f, s * 0.045f);
+    const float edge_y = std::max(20.0f, s * 0.045f);
+
+    // Floating left thumbstick rest anchor (bottom-left safe area, clear of BALL CAM pill)
+    lay.stick_r  = std::clamp(s * 0.145f, 54.0f, 128.0f);
+    lay.stick_cx = edge_x + lay.stick_r + s * 0.04f;
+    lay.stick_cy = hf - edge_y - lay.stick_r - s * 0.08f;
+
+    // Right action cluster anchored to bottom-right safe area, clear of the radial boost gauge
+    const float gauge_reserve = std::clamp(s * 0.21f, 96.0f, 170.0f);
+    lay.boost_r  = std::clamp(s * 0.095f, 44.0f, 84.0f);
+    lay.jump_r   = std::clamp(s * 0.086f, 40.0f, 76.0f);
+    lay.slide_r  = std::clamp(s * 0.074f, 34.0f, 66.0f);
+
+    lay.boost_cx = wf - edge_x - gauge_reserve - lay.boost_r * 0.55f;
+    lay.boost_cy = hf - edge_y - lay.boost_r - s * 0.12f;
+
+    lay.jump_cx  = lay.boost_cx - lay.boost_r - lay.jump_r - s * 0.032f;
+    lay.jump_cy  = hf - edge_y - lay.jump_r - s * 0.035f;
+
+    lay.slide_cx = lay.boost_cx;
+    lay.slide_cy = lay.boost_cy - lay.boost_r - lay.slide_r - s * 0.038f;
+
+    // Top utility pills anchored in true pixels (CAM top-right, || below FPS pill)
+    lay.cam_w    = std::clamp(s * 0.145f, 78.0f, 128.0f);
+    lay.cam_h    = std::clamp(s * 0.068f, 36.0f, 54.0f);
+    lay.cam_cx   = wf - edge_x - lay.cam_w * 0.5f;
+    lay.cam_cy   = edge_y + lay.cam_h * 0.5f + 4.0f;
+
+    lay.pause_w  = std::clamp(s * 0.115f, 62.0f, 102.0f);
+    lay.pause_h  = lay.cam_h;
+    lay.pause_cx = edge_x + lay.pause_w * 0.5f;
+    lay.pause_cy = edge_y + 44.0f + lay.pause_h * 0.5f; // cleanly below top-left FPS pill
+    return lay;
+}
+
 void InputManager::UpdateTouchState() noexcept {
     TouchOverlayState next{};
-    const float max_r = 0.105f;
-    next.stick_origin_x = stick_finger_active_ ? touch_state_.stick_origin_x : 0.16f;
-    next.stick_origin_y = stick_finger_active_ ? touch_state_.stick_origin_y : 0.72f;
+    const float wf = static_cast<float>(std::max(1, touch_win_w_));
+    const float hf = static_cast<float>(std::max(1, touch_win_h_));
+    const TouchLayout lay = ComputeTouchLayout(touch_win_w_, touch_win_h_);
 
-    auto hit_circle = [](float fx, float fy, float cx, float cy, float rx, float ry) -> bool {
-        const float dx = (fx - cx) / rx;
-        const float dy = (fy - cy) / ry;
-        return (dx * dx + dy * dy) <= 1.0f;
+    const float rest_ox = lay.stick_cx / wf;
+    const float rest_oy = lay.stick_cy / hf;
+    next.stick_origin_x = stick_finger_active_ ? touch_state_.stick_origin_x : rest_ox;
+    next.stick_origin_y = stick_finger_active_ ? touch_state_.stick_origin_y : rest_oy;
+
+    auto hit_circle_px = [](float px, float py, float cx, float cy, float r) -> bool {
+        const float dx = px - cx;
+        const float dy = py - cy;
+        const float hit_r = r * 1.18f; // generous thumb slop around the exact rendered circle
+        return (dx * dx + dy * dy) <= (hit_r * hit_r);
+    };
+    auto hit_rect_px = [](float px, float py, float cx, float cy, float w, float h) -> bool {
+        return std::fabs(px - cx) <= (w * 0.62f) && std::fabs(py - cy) <= (h * 0.65f);
     };
 
     for (const auto& f : touch_fingers_) {
         if (!f.active) {
             continue;
         }
+        const float px = f.x * wf;
+        const float py = f.y * hf;
         if (stick_finger_active_ && f.id == stick_finger_id_) {
-            const float dx = f.x - next.stick_origin_x;
-            const float dy = (f.y - next.stick_origin_y) * (static_cast<float>(touch_win_h_) / static_cast<float>(std::max(1, touch_win_w_)));
+            const float ox = next.stick_origin_x * wf;
+            const float oy = next.stick_origin_y * hf;
+            const float dx = px - ox;
+            const float dy = py - oy;
             const float len = std::hypot(dx, dy);
+            const float max_r = lay.stick_r;
             const float scale = (len > max_r && len > 1e-5f) ? (max_r / len) : 1.0f;
             next.stick_active = true;
             next.stick_x = std::clamp((dx * scale) / max_r, -1.0f, 1.0f);
             next.stick_y = std::clamp((dy * scale) / max_r, -1.0f, 1.0f);
             continue;
         }
-        // Right action cluster + top corner utility buttons (clear of FPS pill & radial boost gauge)
-        if (hit_circle(f.x, f.y, 0.80f, 0.69f, 0.080f, 0.130f)) next.boost_down = true;
-        if (hit_circle(f.x, f.y, 0.67f, 0.80f, 0.075f, 0.120f)) next.jump_down = true;
-        if (hit_circle(f.x, f.y, 0.80f, 0.49f, 0.068f, 0.105f)) next.slide_down = true;
-        if (hit_circle(f.x, f.y, 0.94f, 0.11f, 0.055f, 0.095f)) next.cam_down = true;
-        if (hit_circle(f.x, f.y, 0.055f, 0.165f, 0.055f, 0.095f)) next.pause_down = true;
+        // Exact pixel-matched hit-testing against the rendered TouchLayout
+        if (hit_circle_px(px, py, lay.boost_cx, lay.boost_cy, lay.boost_r)) next.boost_down = true;
+        if (hit_circle_px(px, py, lay.jump_cx,  lay.jump_cy,  lay.jump_r))  next.jump_down  = true;
+        if (hit_circle_px(px, py, lay.slide_cx, lay.slide_cy, lay.slide_r)) next.slide_down = true;
+        if (hit_rect_px(px, py, lay.cam_cx,   lay.cam_cy,   lay.cam_w,   lay.cam_h))   next.cam_down   = true;
+        if (hit_rect_px(px, py, lay.pause_cx, lay.pause_cy, lay.pause_w, lay.pause_h)) next.pause_down = true;
     }
 
     if (next.cam_down && !prev_touch_cam_down_) {

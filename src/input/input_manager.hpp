@@ -78,6 +78,15 @@ public:
     [[nodiscard]] PlayerMenuInput ConsumePlayerMenuInput(uint8_t player_idx, uint8_t num_local_players) noexcept;
     [[nodiscard]] bool HasController() const noexcept { return ConnectedControllerCount() > 0; }
 #if defined(__ANDROID__)
+    struct TouchLayout {
+        float stick_cx = 0.0f, stick_cy = 0.0f, stick_r = 0.0f;
+        float boost_cx = 0.0f, boost_cy = 0.0f, boost_r = 0.0f;
+        float jump_cx  = 0.0f, jump_cy  = 0.0f, jump_r  = 0.0f;
+        float slide_cx = 0.0f, slide_cy = 0.0f, slide_r = 0.0f;
+        float cam_cx   = 0.0f, cam_cy   = 0.0f, cam_w   = 0.0f, cam_h   = 0.0f;
+        float pause_cx = 0.0f, pause_cy = 0.0f, pause_w = 0.0f, pause_h = 0.0f;
+    };
+    static TouchLayout ComputeTouchLayout(int win_w, int win_h) noexcept;
     struct TouchOverlayState {
         bool stick_active = false;
         float stick_origin_x = 0.0f;
