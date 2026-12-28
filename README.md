@@ -1,5 +1,5 @@
 # vroomGL
 
-Projeto pessoal. Se alguém quiser usar código daqui, pode pegar.
+Personal project. If anyone wants to use code from here, feel free to take it.
 
-Feito com Gemini.
+Made with Gemini.
