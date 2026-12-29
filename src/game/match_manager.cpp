@@ -589,7 +589,7 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
         frame_inputs_[0] = human_input;
         if (human_controlled_ && state_.phase == MatchPhase::ActivePlay) {
             player_recorder_.RecordMatchTick(
-                world_, frame_inputs_, car_difficulties_, 0u, true, state_.tick_count);
+                world_, state_, frame_inputs_, car_difficulties_, 0u, true, state_.tick_count);
         }
         world_.SetCarInput(0, frame_inputs_[0]);
         stats_tracker_.PreStep(world_);
@@ -613,9 +613,6 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
 
         last_step_events_ = world_.LastStepEvents();
         if (state_.phase == MatchPhase::ActivePlay) {
-            if (human_controlled_) {
-                player_recorder_.OnPostStepEvents(last_step_events_);
-            }
             stats_tracker_.PostStep(config_, state_, world_, last_step_events_, cfg::DT);
             if (last_step_events_.goal_scored) {
                 state_.last_goal_speed_kmh = world_.GetBall().vel.Length() * 0.036f;
@@ -630,6 +627,9 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
                     state_.phase = MatchPhase::GoalScored;
                     freeplay_goal_reset_timer_ = 1.65f;
                 }
+            }
+            if (human_controlled_) {
+                player_recorder_.OnPostStepEvents(last_step_events_, state_);
             }
         } else if (state_.phase == MatchPhase::GoalScored) {
             stats_tracker_.TickCallouts(state_, cfg::DT);
@@ -705,7 +705,7 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
     }
     if (human_controlled_ && state_.phase == MatchPhase::ActivePlay && config_.mode == GameMode::Soccar) {
         player_recorder_.RecordMatchTick(
-            world_, frame_inputs_, car_difficulties_, human_car_id_, true, state_.tick_count);
+            world_, state_, frame_inputs_, car_difficulties_, human_car_id_, true, state_.tick_count);
     }
 
     stats_tracker_.PreStep(world_);
@@ -720,9 +720,6 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
 
     last_step_events_ = world_.LastStepEvents();
     if (state_.phase == MatchPhase::ActivePlay) {
-        if (human_controlled_ && config_.mode == GameMode::Soccar) {
-            player_recorder_.OnPostStepEvents(last_step_events_);
-        }
         for (uint8_t t = 0; t < last_step_events_.num_ball_touches; ++t) {
             const auto& touch = last_step_events_.ball_touches[t];
             if (touch.car_id < num_cars) {
@@ -755,6 +752,9 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
         }
 
         stats_tracker_.PostStep(config_, state_, world_, last_step_events_, cfg::DT);
+        if (human_controlled_ && config_.mode == GameMode::Soccar) {
+            player_recorder_.OnPostStepEvents(last_step_events_, state_);
+        }
     } else {
         stats_tracker_.TickCallouts(state_, cfg::DT);
     }
