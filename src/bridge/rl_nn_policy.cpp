@@ -111,6 +111,54 @@ namespace {
     return tbl;
 }
 
+[[nodiscard]] std::array<std::array<float, 8>, kActLogitsDimV2> BuildLookupTable90V6() noexcept {
+    std::array<std::array<float, 8>, kActLogitsDimV2> tbl{};
+    uint32_t idx = 0u;
+    constexpr float kBins[3] = {-1.0f, 0.0f, 1.0f};
+
+    // 1. 24 Ground actions: identical to legacy LUT90
+    for (float throttle : kBins) {
+        for (float steer : kBins) {
+            for (int boost = 0; boost <= 1; ++boost) {
+                for (int hb = 0; hb <= 1; ++hb) {
+                    if (boost == 1 && throttle != 1.0f) {
+                        continue;
+                    }
+                    tbl[idx++] = {throttle, steer, 0.0f, steer, 0.0f, 0.0f,
+                                  static_cast<float>(boost), static_cast<float>(hb)};
+                }
+            }
+        }
+    }
+
+    // 2. 18 Jump/Dodge/Wavedash actions: throttle=1.0, yaw=0, handbrake=0
+    for (float pitch : kBins) {
+        for (float roll : kBins) {
+            for (int boost = 0; boost <= 1; ++boost) {
+                tbl[idx++] = {1.0f, 0.0f, pitch, 0.0f, roll, 1.0f,
+                              static_cast<float>(boost), 0.0f};
+            }
+        }
+    }
+
+    // 3. 48 Aerial actions: handbrake=0 so aerial yaw is never zeroed by StepCar!
+    for (float pitch : kBins) {
+        for (float yaw : kBins) {
+            for (float roll : kBins) {
+                if (pitch == 0.0f && roll == 0.0f) {
+                    continue;
+                }
+                for (int boost = 0; boost <= 1; ++boost) {
+                    const float throttle = static_cast<float>(boost);
+                    tbl[idx++] = {throttle, 0.0f, pitch, yaw, roll, 0.0f,
+                                  static_cast<float>(boost), 0.0f};
+                }
+            }
+        }
+    }
+    return tbl;
+}
+
 [[nodiscard]] inline bool ValidateHeader(
     uint32_t magic,
     uint32_t version,
@@ -133,6 +181,9 @@ namespace {
     if (version == kFormatVersionV3) {
         return obs_dim == kObsDimV3 && act_logits_dim == kActLogitsDimV2;
     }
+    if (version == kFormatVersionV4) {
+        return obs_dim == kObsDimV4 && act_logits_dim == kActLogitsDimV2;
+    }
     return false;
 }
 
@@ -141,6 +192,80 @@ namespace {
 const std::array<std::array<float, 8>, kActLogitsDimV2>& GetLookupTable90() noexcept {
     static const std::array<std::array<float, 8>, kActLogitsDimV2> kTable = BuildLookupTable90();
     return kTable;
+}
+
+const std::array<std::array<float, 8>, kActLogitsDimV2>& GetLookupTable90V6() noexcept {
+    static const std::array<std::array<float, 8>, kActLogitsDimV2> kTable = BuildLookupTable90V6();
+    return kTable;
+}
+
+void ComputeActionMask90(const CarState& car, bool prev_jump, uint8_t* out_mask_90) noexcept {
+    if (out_mask_90 == nullptr) {
+        return;
+    }
+    const auto& tbl = GetLookupTable90();
+    const bool has_boost = (car.boost >= 1.0f);
+    const bool within_flip_window =
+        (!car.has_jumped) || (car.air_time_since_jump <= cfg::FLIP_WINDOW_SECONDS);
+    const bool can_dodge_now =
+        !car.on_ground && !car.is_auto_flipping && !prev_jump &&
+        !car.has_double_jumped && !car.has_flipped && within_flip_window;
+    const bool can_hold_jump =
+        !car.on_ground && car.is_jumping && prev_jump;
+    const bool can_auto_flip =
+        !car.on_ground && car.has_world_contact && !prev_jump;
+
+    uint32_t valid_count = 0u;
+
+    // [0..23] Ground actions (6 neutral hb=0 throttle==boost rows also serve as neutral-air yaw/coast)
+    for (uint32_t i = 0u; i < 24u; ++i) {
+        const auto& row = tbl[i];
+        const bool uses_boost = (row[6] > 0.5f);
+        uint8_t ok = 0u;
+        if (!uses_boost || has_boost) {
+            if (car.on_ground) {
+                ok = 1u;
+            } else {
+                const bool neutral_air = (row[7] < 0.5f) && (std::fabs(row[0] - row[6]) < 0.1f);
+                ok = neutral_air ? 1u : 0u;
+            }
+        }
+        out_mask_90[i] = ok;
+        valid_count += ok;
+    }
+
+    // [24..41] Jump / Dodge actions
+    for (uint32_t i = 24u; i < 42u; ++i) {
+        const auto& row = tbl[i];
+        const bool uses_boost = (row[6] > 0.5f);
+        uint8_t ok = 0u;
+        if (!uses_boost || has_boost) {
+            if (can_dodge_now) {
+                ok = 1u;
+            } else if (car.on_ground || can_hold_jump || can_auto_flip) {
+                ok = (std::fabs(row[4]) < 0.1f) ? 1u : 0u; // 6 roll==0 rows
+            }
+        }
+        out_mask_90[i] = ok;
+        valid_count += ok;
+    }
+
+    // [42..89] Aerial actions
+    for (uint32_t i = 42u; i < kActLogitsDimV2; ++i) {
+        const auto& row = tbl[i];
+        const bool uses_boost = (row[6] > 0.5f);
+        uint8_t ok = 0u;
+        if (!car.on_ground && (!uses_boost || has_boost)) {
+            ok = 1u;
+        }
+        out_mask_90[i] = ok;
+        valid_count += ok;
+    }
+
+    // Safety fallback: neutral coast (idx 8: throttle=0, steer=0, boost=0, hb=0)
+    if (valid_count == 0u) {
+        out_mask_90[8u] = 1u;
+    }
 }
 
 void NNPolicy::Clear() noexcept {
@@ -171,7 +296,8 @@ bool NNPolicy::LoadFromMemory(const uint8_t* data, size_t size_bytes) noexcept {
         return false;
     }
 
-    const bool expect_ln = (version == kFormatVersionV2 || version == kFormatVersionV3);
+    const bool expect_ln =
+        (version == kFormatVersionV2 || version == kFormatVersionV3 || version == kFormatVersionV4);
     size_t offset = kHeaderBytes;
     uint32_t expected_in_dim = obs_dim;
 
@@ -301,7 +427,8 @@ bool NNPolicy::LoadFromFile(const char* path) noexcept {
         return false;
     }
 
-    const bool expect_ln = (version == kFormatVersionV2 || version == kFormatVersionV3);
+    const bool expect_ln =
+        (version == kFormatVersionV2 || version == kFormatVersionV3 || version == kFormatVersionV4);
     uint32_t expected_in_dim = obs_dim;
     uint8_t raw_buf[kMaxWidth * 4u]{};
 
@@ -531,6 +658,27 @@ void NNPolicy::DecodeActionIndex90(uint32_t action_idx, CarInput& out_input, flo
     }
 }
 
+void NNPolicy::DecodeActionIndex90V6(uint32_t action_idx, CarInput& out_input, float* out_action_8) noexcept {
+    const auto& tbl = GetLookupTable90V6();
+    const uint32_t clamped = (action_idx < kActLogitsDimV2) ? action_idx : 0u;
+    const auto& row = tbl[clamped];
+    out_input = CarInput{};
+    out_input.throttle = row[0];
+    out_input.steer = row[1];
+    out_input.pitch = row[2];
+    out_input.yaw = row[3];
+    out_input.roll = row[4];
+    out_input.jump = (row[5] > 0.5f);
+    out_input.boost = (row[6] > 0.5f);
+    out_input.handbrake = (row[7] > 0.5f);
+    out_input.use_item = false;
+    if (out_action_8 != nullptr) {
+        for (int i = 0; i < 8; ++i) {
+            out_action_8[i] = row[static_cast<size_t>(i)];
+        }
+    }
+}
+
 bool NNPolicy::Evaluate(const float* obs, CarInput& out_input) const noexcept {
     if (!loaded_) {
         return false;
@@ -543,6 +691,10 @@ bool NNPolicy::Evaluate(const float* obs, CarInput& out_input) const noexcept {
         uint32_t dummy_rng = 0u;
         return EvaluateV3(obs, 0.0f, dummy_rng, out_input, nullptr);
     }
+    if (version_ == kFormatVersionV4) {
+        uint32_t dummy_rng = 0u;
+        return EvaluateV4(obs, nullptr, 0.0f, dummy_rng, out_input, nullptr);
+    }
     std::array<float, kActLogitsDim> logits{};
     if (!ForwardLogits(obs, logits.data())) {
         return false;
@@ -553,11 +705,14 @@ bool NNPolicy::Evaluate(const float* obs, CarInput& out_input) const noexcept {
 
 bool NNPolicy::EvaluateLut90(
     const float* obs,
+    const uint8_t* action_mask_90,
+    bool use_v6_lut,
     float temperature,
     uint32_t& rng_state,
     CarInput& out_input,
     float* out_action_8) const noexcept {
-    if (!loaded_ || (version_ != kFormatVersionV2 && version_ != kFormatVersionV3)) {
+    if (!loaded_ ||
+        (version_ != kFormatVersionV2 && version_ != kFormatVersionV3 && version_ != kFormatVersionV4)) {
         return false;
     }
     std::array<float, kActLogitsDimV2> logits{};
@@ -565,10 +720,29 @@ bool NNPolicy::EvaluateLut90(
         return false;
     }
 
-    uint32_t chosen = 0u;
+    auto is_valid = [action_mask_90](uint32_t i) noexcept -> bool {
+        return (action_mask_90 == nullptr) || (action_mask_90[i] != 0u);
+    };
+
+    uint32_t first_valid = kActLogitsDimV2;
+    for (uint32_t i = 0u; i < kActLogitsDimV2; ++i) {
+        if (is_valid(i)) {
+            first_valid = i;
+            break;
+        }
+    }
+    const bool use_mask = (action_mask_90 != nullptr && first_valid < kActLogitsDimV2);
+    if (!use_mask) {
+        first_valid = 0u;
+    }
+
+    uint32_t chosen = first_valid;
     if (temperature <= 1e-4f) {
-        float best = logits[0];
-        for (uint32_t i = 1u; i < kActLogitsDimV2; ++i) {
+        float best = logits[first_valid];
+        for (uint32_t i = first_valid + 1u; i < kActLogitsDimV2; ++i) {
+            if (use_mask && action_mask_90[i] == 0u) {
+                continue;
+            }
             if (logits[i] > best) {
                 best = logits[i];
                 chosen = i;
@@ -576,8 +750,11 @@ bool NNPolicy::EvaluateLut90(
         }
     } else {
         const float inv_t = 1.0f / temperature;
-        float max_l = logits[0] * inv_t;
-        for (uint32_t i = 1u; i < kActLogitsDimV2; ++i) {
+        float max_l = logits[first_valid] * inv_t;
+        for (uint32_t i = first_valid + 1u; i < kActLogitsDimV2; ++i) {
+            if (use_mask && action_mask_90[i] == 0u) {
+                continue;
+            }
             const float v = logits[i] * inv_t;
             if (v > max_l) {
                 max_l = v;
@@ -585,18 +762,27 @@ bool NNPolicy::EvaluateLut90(
         }
         std::array<float, kActLogitsDimV2> probs{};
         float sum = 0.0f;
+        uint32_t last_valid = first_valid;
         for (uint32_t i = 0u; i < kActLogitsDimV2; ++i) {
+            if (use_mask && action_mask_90[i] == 0u) {
+                probs[i] = 0.0f;
+                continue;
+            }
             const float e = std::exp(std::max(-40.0f, logits[i] * inv_t - max_l));
             probs[i] = e;
             sum += e;
+            last_valid = i;
         }
         if (!(sum > 0.0f) || !std::isfinite(sum)) {
-            chosen = 0u;
+            chosen = first_valid;
         } else {
             const float target = XorShift32Unit(rng_state) * sum;
             float acc = 0.0f;
-            chosen = kActLogitsDimV2 - 1u;
+            chosen = last_valid;
             for (uint32_t i = 0u; i < kActLogitsDimV2; ++i) {
+                if (probs[i] <= 0.0f) {
+                    continue;
+                }
                 acc += probs[i];
                 if (acc >= target) {
                     chosen = i;
@@ -606,7 +792,11 @@ bool NNPolicy::EvaluateLut90(
         }
     }
 
-    DecodeActionIndex90(chosen, out_input, out_action_8);
+    if (use_v6_lut) {
+        DecodeActionIndex90V6(chosen, out_input, out_action_8);
+    } else {
+        DecodeActionIndex90(chosen, out_input, out_action_8);
+    }
     return true;
 }
 
@@ -619,7 +809,7 @@ bool NNPolicy::EvaluateV2(
     if (!loaded_ || version_ != kFormatVersionV2) {
         return false;
     }
-    return EvaluateLut90(obs_64, temperature, rng_state, out_input, out_action_8);
+    return EvaluateLut90(obs_64, nullptr, false, temperature, rng_state, out_input, out_action_8);
 }
 
 bool NNPolicy::EvaluateV3(
@@ -631,7 +821,34 @@ bool NNPolicy::EvaluateV3(
     if (!loaded_ || version_ != kFormatVersionV3) {
         return false;
     }
-    return EvaluateLut90(obs_88, temperature, rng_state, out_input, out_action_8);
+    return EvaluateLut90(obs_88, nullptr, false, temperature, rng_state, out_input, out_action_8);
+}
+
+bool NNPolicy::EvaluateV3Masked(
+    const float* obs_88,
+    const uint8_t* action_mask_90,
+    bool use_v6_lut,
+    float temperature,
+    uint32_t& rng_state,
+    CarInput& out_input,
+    float* out_action_8) const noexcept {
+    if (!loaded_ || version_ != kFormatVersionV3) {
+        return false;
+    }
+    return EvaluateLut90(obs_88, action_mask_90, use_v6_lut, temperature, rng_state, out_input, out_action_8);
+}
+
+bool NNPolicy::EvaluateV4(
+    const float* obs_104,
+    const uint8_t* action_mask_90,
+    float temperature,
+    uint32_t& rng_state,
+    CarInput& out_input,
+    float* out_action_8) const noexcept {
+    if (!loaded_ || version_ != kFormatVersionV4) {
+        return false;
+    }
+    return EvaluateLut90(obs_104, action_mask_90, true, temperature, rng_state, out_input, out_action_8);
 }
 
 } // namespace rl::nn

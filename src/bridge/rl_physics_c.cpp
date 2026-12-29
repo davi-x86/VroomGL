@@ -48,10 +48,12 @@ struct V4EnvState {
     std::array<uint8_t, RL_MAX_CARS> opp_prev_demo{};
     std::array<uint8_t, RL_MAX_CARS> has_opp_prev_vel{};
     uint32_t ticks_since_touch = 9999u;
+    uint32_t kickoff_ft_tick = 0u;
     float prev_field_pot_blue = 0.0f;
     uint8_t last_touch_team = 0u;
     bool has_prev_touch = false;
     bool first_touch_awarded = false;
+    bool kickoff_win_awarded = false;
     bool is_kickoff_ep = false;
 };
 
@@ -189,6 +191,10 @@ private:
 struct RLBatchEnv {
     RLBatchConfig cfg{};
     RLV4RewardWeights v4_rw{1.5f, 1.1f, 0.25f, 0.6f, 1.2f, 0.0f, 0.45f};
+    RLV6RewardWeights v6_rw{
+        40.0f, 1.2f, 0.05f, 0.0015f, 0.20f, 0.0010f, 0.008f, 0.002f,
+        0.50f, 1.5f, 1.0f, 1.2f, 1.2f, 0.8f, 1.5f, 0.15f
+    };
     rl::MatchConfig match_cfg{};
     uint32_t cars_per_env = 2u;
     std::vector<std::unique_ptr<rl::PhysicsWorld>> worlds;
@@ -200,6 +206,7 @@ struct RLBatchEnv {
     std::vector<std::array<uint8_t, RL_MAX_CARS>> touch_cooldowns;
     std::vector<V4EnvState> v4_states;
     std::vector<RLV4Stats> v4_env_stats;
+    std::vector<RLV6Stats> v6_env_stats;
     std::unique_ptr<BatchThreadPool> pool;
 };
 
@@ -1093,6 +1100,790 @@ int32_t BatchStepScriptedV4V5(
     return 0;
 }
 
+// 4-mode V6 Curriculum State Setter:
+//   25% Kickoff | 30% Open-Play Ground | 20% Low-Boost & Pad Routing | 25% Aerial / High-Ball / Save-Shot
+void ResetEnvV6(
+    rl::PhysicsWorld& world,
+    const rl::MatchConfig& match_cfg,
+    uint8_t team_size,
+    uint64_t& rng,
+    std::array<std::array<float, 8>, RL_MAX_CARS>& prev_acts,
+    std::array<uint8_t, RL_MAX_CARS>& touch_cd,
+    V4EnvState& v4_st) noexcept {
+    world.Reset(match_cfg);
+    for (auto& a : prev_acts) {
+        a.fill(0.0f);
+    }
+    touch_cd.fill(0u);
+    v4_st = V4EnvState{};
+
+    const float mode_r = RandUnit(rng);
+    if (mode_r < 0.25f) {
+        rl::SetupKickoff(world, team_size, NextKickoffIndex(rng));
+        world.SyncSnapshots();
+        v4_st.is_kickoff_ep = true;
+        v4_st.prev_field_pot_blue = ComputeFieldDangerPotentialBlue(world.GetBall().pos);
+        return;
+    }
+
+    const bool low_boost = (mode_r >= 0.55f && mode_r < 0.75f);
+    const bool aerial = (mode_r >= 0.75f);
+
+    // Randomize boost pad cooldowns so the bot learns to use pad timers [90..95] and small pads [88..89]
+    auto& pads = world.MutableBoostPads();
+    const uint32_t num_cd = static_cast<uint32_t>(RandRange(rng, 2.0f, 10.0f));
+    for (uint32_t k = 0; k < num_cd; ++k) {
+        const size_t pi = static_cast<size_t>(SplitMix64Step(rng) % pads.size());
+        pads[pi].is_active = false;
+        pads[pi].cooldown_timer = RandRange(rng, 1.0f, pads[pi].is_large ? 9.0f : 3.5f);
+    }
+
+    rl::Vec3 ball_pos{};
+    rl::Vec3 ball_vel{};
+    if (aerial) {
+        if (RandUnit(rng) < 0.45f) {
+            // Goal-front high ball / save-shot scenario
+            const float y_sign = (RandUnit(rng) < 0.5f) ? -1.0f : 1.0f;
+            ball_pos = {RandRange(rng, -1600.0f, 1600.0f),
+                        y_sign * RandRange(rng, 2200.0f, 3900.0f),
+                        RandRange(rng, 350.0f, 1150.0f)};
+            ball_vel = {RandRange(rng, -550.0f, 550.0f),
+                        RandRange(rng, -600.0f, 600.0f),
+                        RandRange(rng, -100.0f, 450.0f)};
+        } else {
+            ball_pos = {RandRange(rng, -2400.0f, 2400.0f),
+                        RandRange(rng, -3200.0f, 3200.0f),
+                        RandRange(rng, 260.0f, 1150.0f)};
+            ball_vel = {RandRange(rng, -1100.0f, 1100.0f),
+                        RandRange(rng, -1200.0f, 1200.0f),
+                        RandRange(rng, -150.0f, 550.0f)};
+        }
+    } else {
+        ball_pos = {RandRange(rng, -2800.0f, 2800.0f),
+                    RandRange(rng, -3600.0f, 3600.0f),
+                    RandRange(rng, rl::cfg::BALL_RADIUS, low_boost ? 280.0f : 520.0f)};
+        ball_vel = {RandRange(rng, -1300.0f, 1300.0f),
+                    RandRange(rng, -1400.0f, 1400.0f),
+                    RandRange(rng, -200.0f, 350.0f)};
+    }
+    world.PlaceBall(ball_pos, ball_vel, {RandRange(rng, -3.0f, 3.0f), RandRange(rng, -3.0f, 3.0f), 0.0f});
+
+    const uint8_t n_cars = world.NumCars();
+    for (uint8_t c = 0; c < n_cars; ++c) {
+        const bool is_blue = (world.GetCar(c).team == rl::Team::Blue);
+        const float y_sign = is_blue ? -1.0f : 1.0f;
+
+        rl::Vec3 car_pos{};
+        for (int tries = 0; tries < 6; ++tries) {
+            if (low_boost) {
+                car_pos = {RandRange(rng, -3200.0f, 3200.0f),
+                           y_sign * RandRange(rng, 600.0f, 4100.0f),
+                           rl::cfg::CAR_RESTING_Z};
+            } else if (aerial) {
+                car_pos = {std::clamp(ball_pos.x + RandRange(rng, -1500.0f, 1500.0f), -3400.0f, 3400.0f),
+                           std::clamp(ball_pos.y + y_sign * RandRange(rng, 500.0f, 1900.0f), -4400.0f, 4400.0f),
+                           rl::cfg::CAR_RESTING_Z};
+            } else {
+                car_pos = {RandRange(rng, -3200.0f, 3200.0f),
+                           RandRange(rng, -4100.0f, 4100.0f),
+                           rl::cfg::CAR_RESTING_Z};
+            }
+            if (rl::Vec3::DistanceSq(car_pos, ball_pos) > 360.0f * 360.0f) {
+                break;
+            }
+        }
+
+        const float yaw_to_ball = std::atan2(ball_pos.y - car_pos.y, ball_pos.x - car_pos.x);
+        const float yaw = yaw_to_ball + RandRange(rng, -1.4f, 1.4f);
+        const float spd = RandRange(rng, 0.0f, low_boost ? 1400.0f : 1850.0f);
+        const rl::Vec3 vel{std::cos(yaw) * spd, std::sin(yaw) * spd, 0.0f};
+        world.PlaceCar(c, car_pos, rl::Quat::FromEuler(0.0f, yaw, 0.0f), vel, rl::Vec3::Zero());
+        rl::CarState& mc = world.MutableCar(c);
+        mc.boost = low_boost
+            ? RandRange(rng, 0.0f, 20.0f)
+            : (aerial ? RandRange(rng, 45.0f, 100.0f) : RandRange(rng, 0.0f, 100.0f));
+    }
+    world.SyncSnapshots();
+    v4_st.prev_field_pot_blue = ComputeFieldDangerPotentialBlue(world.GetBall().pos);
+}
+
+void BuildObs104MasksAndUpdateOppTracker(
+    const rl::PhysicsWorld& world,
+    uint32_t cars_per_env,
+    const std::array<std::array<float, 8>, RL_MAX_CARS>& prev_acts,
+    const rl::BallPrediction& pred,
+    V4EnvState& v4_st,
+    float* out_env_obs_104,
+    uint8_t* out_env_mask_90) noexcept {
+    for (uint32_t ci = 0; ci < cars_per_env && ci < RL_MAX_CARS; ++ci) {
+        const rl::CarState& self = world.GetCar(static_cast<uint8_t>(ci));
+        const rl::CarState* chosen_opp = rl::nn::FindClosestOpponent(world, self);
+        const bool can_use_prev =
+            (chosen_opp != nullptr) &&
+            !chosen_opp->is_demolished &&
+            (v4_st.has_opp_prev_vel[ci] != 0u) &&
+            (v4_st.opp_prev_demo[ci] == 0u) &&
+            (static_cast<int8_t>(chosen_opp->id) == v4_st.opp_prev_id[ci]);
+
+        float* obs_dst = out_env_obs_104 + static_cast<size_t>(ci) * RL_OBS_DIM_V4;
+        rl::nn::BuildCanonicalObs104(
+            world,
+            static_cast<uint8_t>(ci),
+            prev_acts[ci].data(),
+            pred,
+            can_use_prev ? &v4_st.opp_prev_vel[ci] : nullptr,
+            obs_dst);
+
+        if (out_env_mask_90 != nullptr) {
+            uint8_t* mask_dst = out_env_mask_90 + static_cast<size_t>(ci) * RL_ACT_LOGITS_DIM_V2;
+            const bool prev_jump = (prev_acts[ci][5] > 0.5f);
+            rl::nn::ComputeActionMask90(self, prev_jump, mask_dst);
+        }
+
+        if (chosen_opp != nullptr && !chosen_opp->is_demolished) {
+            v4_st.opp_prev_vel[ci] = chosen_opp->vel;
+            v4_st.opp_prev_id[ci] = static_cast<int8_t>(chosen_opp->id);
+            v4_st.opp_prev_demo[ci] = 0u;
+            v4_st.has_opp_prev_vel[ci] = 1u;
+        } else if (chosen_opp != nullptr) {
+            v4_st.opp_prev_vel[ci] = rl::Vec3::Zero();
+            v4_st.opp_prev_id[ci] = static_cast<int8_t>(chosen_opp->id);
+            v4_st.opp_prev_demo[ci] = 1u;
+            v4_st.has_opp_prev_vel[ci] = 0u;
+        } else {
+            v4_st.opp_prev_vel[ci] = rl::Vec3::Zero();
+            v4_st.opp_prev_id[ci] = -1;
+            v4_st.opp_prev_demo[ci] = 0u;
+            v4_st.has_opp_prev_vel[ci] = 0u;
+        }
+    }
+}
+
+void AccumulateV6Rewards(
+    const RLV6RewardWeights& rw,
+    RLV6Stats& stats,
+    const rl::PhysicsWorld& world,
+    uint32_t cars_per_env,
+    uint32_t episode_ticks,
+    const std::array<std::array<float, 8>, RL_MAX_CARS>& cur_acts,
+    const rl::Vec3& pre_ball_pos,
+    const rl::Vec3& pre_ball_vel,
+    const std::array<float, RL_MAX_CARS>& pre_boost,
+    float inv_skip,
+    std::array<uint8_t, RL_MAX_CARS>& touch_cd,
+    V4EnvState& v4_st,
+    std::array<float, RL_MAX_CARS>& rewards) noexcept {
+    const rl::StepEvents& ev = world.LastStepEvents();
+    const rl::BallState& ball = world.GetBall();
+    const rl::Vec3 ball_dv = ball.vel - pre_ball_vel;
+    const float ball_dv_mag = ball_dv.Length();
+
+    const uint8_t n_touches = std::min<uint8_t>(
+        ev.num_ball_touches, static_cast<uint8_t>(ev.ball_touches.size()));
+    const uint8_t n_demos = std::min<uint8_t>(
+        ev.num_demos, static_cast<uint8_t>(ev.demos.size()));
+    const uint8_t n_pickups = std::min<uint8_t>(
+        ev.num_boost_pickups, static_cast<uint8_t>(ev.boost_pickups.size()));
+
+    if (v4_st.ticks_since_touch < 1000000u) {
+        ++v4_st.ticks_since_touch;
+    }
+
+    const bool is_kickoff_live =
+        v4_st.is_kickoff_ep && !ball.has_been_touched && episode_ticks < 360u;
+
+    const float pot_now_blue = ComputeFieldDangerPotentialBlue(ball.pos);
+    const float pot_delta_blue = pot_now_blue - v4_st.prev_field_pot_blue;
+    v4_st.prev_field_pot_blue = pot_now_blue;
+
+    std::array<float, RL_MAX_CARS> r_goal{};
+    std::array<float, RL_MAX_CARS> r_field{};
+    std::array<float, RL_MAX_CARS> r_b2g{};
+    std::array<float, RL_MAX_CARS> raw_save_boost{};
+    std::array<float, RL_MAX_CARS> raw_pickup{};
+    std::array<float, RL_MAX_CARS> raw_speed{};
+    std::array<float, RL_MAX_CARS> raw_c2b{};
+    std::array<float, RL_MAX_CARS> r_hb_pen{};
+    std::array<float, RL_MAX_CARS> raw_touch{};
+    std::array<float, RL_MAX_CARS> raw_kickoff{};
+    std::array<float, RL_MAX_CARS> raw_events{};
+    std::array<float, RL_MAX_CARS> raw_flip{};
+
+    // Kickoff Win bonus: within 1.5s (180 ticks) after First Touch, if ball enters opponent half (>600 uu)
+    int8_t kickoff_win_team = -1;
+    if (rw.w_kickoff_win > 0.0f && v4_st.is_kickoff_ep &&
+        v4_st.first_touch_awarded && !v4_st.kickoff_win_awarded &&
+        (episode_ticks <= v4_st.kickoff_ft_tick + 180u)) {
+        if (ball.pos.y > 600.0f) {
+            kickoff_win_team = 0; // Blue won kickoff
+            v4_st.kickoff_win_awarded = true;
+            ++stats.kickoff_wins;
+        } else if (ball.pos.y < -600.0f) {
+            kickoff_win_team = 1; // Orange won kickoff
+            v4_st.kickoff_win_awarded = true;
+            ++stats.kickoff_wins;
+        }
+    }
+
+    for (uint32_t c = 0; c < cars_per_env && c < RL_MAX_CARS; ++c) {
+        if (touch_cd[c] > 0u) --touch_cd[c];
+        if (v4_st.shot_cd[c] > 0u) --v4_st.shot_cd[c];
+        if (v4_st.save_cd[c] > 0u) --v4_st.save_cd[c];
+        if (v4_st.aerial_cd[c] > 0u) --v4_st.aerial_cd[c];
+        if (v4_st.flip_cd[c] > 0u) --v4_st.flip_cd[c];
+
+        const rl::CarState& car = world.GetCar(static_cast<uint8_t>(c));
+        const float team_sign = (car.team == rl::Team::Blue) ? 1.0f : -1.0f;
+        const rl::Vec3 opp_goal{0.0f, team_sign * rl::cfg::ARENA_EXTENT_Y, 0.0f};
+        const rl::Vec3 own_goal{0.0f, -team_sign * (rl::cfg::ARENA_EXTENT_Y - 800.0f), 0.0f};
+        const rl::Vec3 dir_b2g = (opp_goal - ball.pos).NormalizedSafe();
+
+        // 1. VelocityBallToGoal (strictly signed) & FieldDangerPotentialDelta (telescoping)
+        r_b2g[c] = rw.w_ball_vel_to_goal * (ball.vel.Dot(dir_b2g) / rl::cfg::CAR_MAX_SPEED) * inv_skip;
+        r_field[c] = rw.w_field_pos_delta * (pot_delta_blue * team_sign);
+
+        if (kickoff_win_team >= 0 && static_cast<uint8_t>(car.team) == static_cast<uint8_t>(kickoff_win_team)) {
+            raw_kickoff[c] += rw.w_kickoff_win;
+        }
+
+        if (!car.is_demolished) {
+            const rl::Vec3 to_ball = ball.pos - car.pos;
+            const float dist = to_ball.Length();
+            const float car_spd = car.vel.Length();
+
+            // 2. Signed CarToBall (disabled inside 320 uu; 2.5x during kickoff)
+            if (dist > 320.0f) {
+                const rl::Vec3 dir_c2b = to_ball / dist;
+                const float approach = car.vel.Dot(dir_c2b) / rl::cfg::CAR_MAX_SPEED;
+                const float ko_mult = is_kickoff_live ? 2.5f : 1.0f;
+                raw_c2b[c] = rw.w_car_to_ball * ko_mult * approach * inv_skip;
+            }
+
+            // 3. Signed SpeedMomentum (aligned toward ball if goal-side, else toward own goal)
+            const bool is_goal_side = ((ball.pos.y - car.pos.y) * team_sign >= -200.0f);
+            const rl::Vec3 target_pt = is_goal_side ? ball.pos : own_goal;
+            const rl::Vec3 dir_target = (target_pt - car.pos).NormalizedSafe();
+            const float signed_mom = std::clamp(car.vel.Dot(dir_target) / rl::cfg::CAR_MAX_SPEED, -1.0f, 1.0f);
+            raw_speed[c] = rw.w_speed_momentum * signed_mom * inv_skip;
+
+            // 4. Strict Zero-Sum SaveBoost (sqrt potential)
+            raw_save_boost[c] = rw.w_save_boost * std::sqrt(std::max(0.0f, car.boost) * 0.01f) * inv_skip;
+
+            // 5. Straight-line Handbrake Penalty (allows sharp powerslide turns |steer| >= 0.25)
+            if (rw.w_straight_hb_pen > 0.0f && car.on_ground &&
+                cur_acts[c][7] > 0.5f && std::fabs(cur_acts[c][1]) < 0.25f && car_spd > 200.0f) {
+                r_hb_pen[c] = -rw.w_straight_hb_pen * inv_skip;
+            }
+
+            // 6. Smart Flip (strict zero-sum; only when boost < 65 OR kickoff OR strike < 650 uu)
+            const uint8_t cur_flipped = car.has_flipped ? 1u : 0u;
+            if (rw.w_smart_flip > 0.0f && cur_flipped && !v4_st.prev_has_flipped[c] && v4_st.flip_cd[c] == 0u) {
+                if (car_spd > 900.0f && dist > 1.0f) {
+                    const float align = car.vel.Dot(to_ball) / (car_spd * dist);
+                    const bool in_strike = (dist < 650.0f);
+                    const bool in_useful_approach =
+                        (dist > 1200.0f && dist < 4500.0f && (car.boost < 65.0f || is_kickoff_live));
+                    if (align > 0.72f && (in_strike || in_useful_approach)) {
+                        const float mult = in_strike ? 1.25f : 1.0f;
+                        raw_flip[c] += rw.w_smart_flip * mult * align;
+                        v4_st.flip_cd[c] = 240u;
+                        ++stats.smart_flips;
+                    }
+                }
+            }
+            v4_st.prev_has_flipped[c] = cur_flipped;
+        }
+
+        // 7. Ball Touch + Match Indicators
+        bool touched_by_car = false;
+        for (uint8_t t = 0; t < n_touches; ++t) {
+            if (ev.ball_touches[t].car_id == car.id) {
+                touched_by_car = true;
+                break;
+            }
+        }
+        if (touched_by_car) {
+            if (touch_cd[c] == 0u && ball_dv_mag > 60.0f) {
+                const float norm_dv = std::min(2.5f, ball_dv_mag / rl::cfg::CAR_MAX_SPEED);
+                const float air_z = std::clamp(ball.pos.z / 500.0f, 0.0f, 1.0f);
+                const float flip_mult = car.has_flipped ? 1.2f : 0.0f;
+                const float mech_mult = 1.0f + flip_mult + 0.7f * air_z;
+                const float toward_goal = std::max(0.0f, ball_dv.Dot(dir_b2g) / rl::cfg::CAR_MAX_SPEED);
+                raw_touch[c] += rw.w_touch * (norm_dv * mech_mult + 0.5f * toward_goal);
+                touch_cd[c] = 18u;
+            }
+
+            if (rw.w_first_touch > 0.0f && v4_st.is_kickoff_ep &&
+                !v4_st.first_touch_awarded && episode_ticks <= 420u && ball_dv_mag > 200.0f) {
+                v4_st.first_touch_awarded = true;
+                v4_st.kickoff_ft_tick = episode_ticks;
+                raw_kickoff[c] += rw.w_first_touch;
+                ++stats.first_touches;
+                if (c == 0u) {
+                    ++stats.kickoff_ft_slot0;
+                }
+            }
+
+            if (rw.w_shot > 0.0f && v4_st.shot_cd[c] == 0u) {
+                const float target_y = team_sign * rl::cfg::ARENA_EXTENT_Y;
+                const bool pre_on_target = IsBallHeadingToGoal(
+                    pre_ball_pos, pre_ball_vel, target_y, team_sign, 350.0f, 3.0f, 180.0f, 160.0f, nullptr);
+                const bool post_on_target = IsBallHeadingToGoal(
+                    ball.pos, ball.vel, target_y, team_sign, 450.0f, 3.0f, 180.0f, 160.0f, nullptr);
+                if (!pre_on_target && post_on_target) {
+                    raw_events[c] += rw.w_shot;
+                    v4_st.shot_cd[c] = 180u;
+                    ++stats.shots;
+                }
+            }
+
+            const bool opponent_scored_this_step =
+                (ev.goal_scored && ev.scoring_team != car.team);
+            if (rw.w_save > 0.0f && v4_st.save_cd[c] == 0u && !opponent_scored_this_step) {
+                const float own_y = -team_sign * rl::cfg::ARENA_EXTENT_Y;
+                const float defend_dir_y = -team_sign;
+                const bool self_save =
+                    v4_st.has_prev_touch &&
+                    (v4_st.last_touch_team == static_cast<uint8_t>(car.team)) &&
+                    (v4_st.ticks_since_touch < 42u);
+                float t_in = 0.0f;
+                if (!self_save && IsBallHeadingToGoal(
+                        pre_ball_pos, pre_ball_vel, own_y, defend_dir_y, 250.0f, 2.2f, 140.0f, 140.0f, &t_in)) {
+                    bool deflected =
+                        (ball.vel.y * defend_dir_y < pre_ball_vel.y * defend_dir_y - 200.0f) ||
+                        (ball.vel.y * (-defend_dir_y) > 0.0f);
+                    if (!deflected && ball.vel.y * defend_dir_y > 1e-3f) {
+                        const float t_post = (own_y - ball.pos.y) / ball.vel.y;
+                        if (t_post > 0.0f) {
+                            const float x_post = ball.pos.x + ball.vel.x * t_post;
+                            if (std::fabs(x_post) > rl::cfg::GOAL_HALF_WIDTH + 160.0f) {
+                                deflected = true;
+                            }
+                        }
+                    }
+                    if (deflected) {
+                        const bool is_epic =
+                            (std::fabs(pre_ball_pos.y - own_y) <= 1350.0f || t_in <= 0.65f);
+                        raw_events[c] += rw.w_save * (is_epic ? 1.5f : 1.0f);
+                        v4_st.save_cd[c] = 240u;
+                        ++stats.saves;
+                        if (is_epic) ++stats.epic_saves;
+                    }
+                }
+            }
+
+            if (rw.w_aerial_hit > 0.0f && v4_st.aerial_cd[c] == 0u &&
+                !car.on_ground && car.wheels_on_ground == 0u &&
+                car.pos.z >= 300.0f && ball.pos.z >= 280.0f && ball_dv_mag > 120.0f) {
+                raw_events[c] += rw.w_aerial_hit;
+                v4_st.aerial_cd[c] = 180u;
+                ++stats.aerial_hits;
+            }
+        }
+
+        // 8. Demos (strict zero-sum)
+        for (uint8_t d = 0; d < n_demos; ++d) {
+            if (ev.demos[d].attacker_id == car.id) {
+                raw_events[c] += rw.w_demo;
+                ++stats.demos;
+            }
+        }
+
+        // 9. Boost Pickups (large=1.0, small=0.40, 2x if boost < 35, scaled by empty_frac)
+        for (uint8_t p = 0; p < n_pickups; ++p) {
+            if (ev.boost_pickups[p].car_id == car.id) {
+                const float empty_frac = std::clamp(1.0f - pre_boost[c] * 0.01f, 0.0f, 1.0f);
+                const bool is_lg = ev.boost_pickups[p].is_large;
+                const float pad_w = is_lg ? 1.0f : 0.40f;
+                const float low_mult = (pre_boost[c] < 35.0f) ? 2.0f : 1.0f;
+                raw_pickup[c] += rw.w_boost_pickup * pad_w * (0.3f + 0.7f * empty_frac) * low_mult;
+                if (is_lg) ++stats.large_pads;
+                else ++stats.small_pads;
+            }
+        }
+
+        // 10. Goal (+ speed bonus up to 1.35x, strict zero-sum)
+        if (ev.goal_scored) {
+            const float spd_bonus = 1.0f + 0.35f * std::min(1.5f, ball.vel.Length() / 3000.0f);
+            r_goal[c] = ((ev.scoring_team == car.team) ? rw.w_goal : -rw.w_goal) * spd_bonus;
+        }
+    }
+
+    if (ev.goal_scored) {
+        if (ev.scoring_team == rl::Team::Blue) ++stats.goals_blue;
+        else ++stats.goals_orange;
+    }
+
+    if (n_touches > 0u) {
+        v4_st.has_prev_touch = true;
+        v4_st.last_touch_team = static_cast<uint8_t>(ev.ball_touches[n_touches - 1u].team);
+        v4_st.ticks_since_touch = 0u;
+    }
+
+    // Apply zero-sum opponent subtraction & log empirical per-term magnitudes for slot 0
+    for (uint32_t c = 0; c < cars_per_env && c < RL_MAX_CARS; ++c) {
+        const rl::Team my_team = world.GetCar(static_cast<uint8_t>(c)).team;
+        float opp_sb = 0.0f, opp_pk = 0.0f, opp_sp = 0.0f, opp_c2b = 0.0f;
+        float opp_tch = 0.0f, opp_ko = 0.0f, opp_ev = 0.0f, opp_fl = 0.0f;
+        uint32_t opp_n = 0u;
+        for (uint32_t o = 0; o < cars_per_env && o < RL_MAX_CARS; ++o) {
+            if (world.GetCar(static_cast<uint8_t>(o)).team != my_team) {
+                opp_sb += raw_save_boost[o];
+                opp_pk += raw_pickup[o];
+                opp_sp += raw_speed[o];
+                opp_c2b += raw_c2b[o];
+                opp_tch += raw_touch[o];
+                opp_ko += raw_kickoff[o];
+                opp_ev += raw_events[o];
+                opp_fl += raw_flip[o];
+                ++opp_n;
+            }
+        }
+        const float inv_opp = (opp_n > 0u) ? (1.0f / static_cast<float>(opp_n)) : 0.0f;
+        const float inv_opp_half = 0.5f * inv_opp;
+
+        const float net_sb = raw_save_boost[c] - opp_sb * inv_opp;         // strict 1.0 ZS
+        const float net_pk = raw_pickup[c] - opp_pk * inv_opp_half;        // 0.5 ZS
+        const float net_sp = raw_speed[c] - opp_sp * inv_opp_half;         // 0.5 ZS
+        const float net_c2b = raw_c2b[c] - opp_c2b * inv_opp_half;         // 0.5 ZS
+        const float net_tch = raw_touch[c] - opp_tch * inv_opp_half;       // 0.5 ZS
+        const float net_ko = raw_kickoff[c] - opp_ko * inv_opp;            // strict 1.0 ZS
+        const float net_ev = raw_events[c] - opp_ev * inv_opp;             // strict 1.0 ZS
+        const float net_fl = raw_flip[c] - opp_fl * inv_opp;               // strict 1.0 ZS
+
+        rewards[c] += r_goal[c] + r_field[c] + r_b2g[c] + net_sb + net_pk +
+                      net_sp + net_c2b + r_hb_pen[c] + net_tch + net_ko + net_ev + net_fl;
+
+        if (c == 0u) {
+            stats.sum_abs_goal += std::fabs(r_goal[0]);
+            stats.sum_abs_field += std::fabs(r_field[0]);
+            stats.sum_abs_b2g += std::fabs(r_b2g[0]);
+            stats.sum_abs_save_boost += std::fabs(net_sb);
+            stats.sum_abs_pickup += std::fabs(net_pk);
+            stats.sum_abs_speed += std::fabs(net_sp);
+            stats.sum_abs_c2b += std::fabs(net_c2b);
+            stats.sum_abs_hb_pen += std::fabs(r_hb_pen[0]);
+            stats.sum_abs_touch += std::fabs(net_tch);
+            stats.sum_abs_kickoff += std::fabs(net_ko);
+            stats.sum_abs_events += std::fabs(net_ev);
+            stats.sum_abs_flip += std::fabs(net_fl);
+        }
+    }
+}
+
+void RecordSlot0TelemetryV6(
+    const rl::CarState& car0,
+    const float* act0,
+    RLV6Stats& st) noexcept {
+    ++st.agent_steps;
+    st.sum_boost += car0.boost;
+    st.sum_speed_kmh += car0.vel.Length() * 0.036f;
+    if (car0.on_ground) {
+        ++st.ground_steps;
+        if (act0[7] > 0.5f) ++st.ground_hb_steps;
+    } else {
+        ++st.air_steps;
+    }
+    if (act0[6] > 0.5f && car0.boost < 1.0f) ++st.empty_boost_steps;
+    if (car0.is_supersonic) ++st.supersonic_steps;
+}
+
+int32_t BatchResetV6(RLBatchEnv* b, float* out_obs_104, uint8_t* out_mask_90) noexcept {
+    if (b == nullptr || out_obs_104 == nullptr) {
+        return -1;
+    }
+    struct ResetV6Ctx {
+        RLBatchEnv* b;
+        float* out_obs;
+        uint8_t* out_mask;
+    } ctx{b, out_obs_104, out_mask_90};
+
+    b->pool->ParallelFor(b->cfg.num_envs, [](uint32_t begin, uint32_t end, void* raw_ctx) {
+        auto* c = static_cast<ResetV6Ctx*>(raw_ctx);
+        RLBatchEnv* env = c->b;
+        const uint32_t cars_per_env = env->cars_per_env;
+        const uint8_t team_size = static_cast<uint8_t>(env->cfg.team_size);
+        for (uint32_t e = begin; e < end; ++e) {
+            env->rng_states[e] = SeedForEnv(env->cfg.seed, e);
+            env->episode_ticks[e] = 0u;
+            env->v6_env_stats[e] = RLV6Stats{};
+            rl::PhysicsWorld& world = *env->worlds[e];
+            ResetEnvV6(world, env->match_cfg, team_size, env->rng_states[e],
+                       env->prev_acts[e], env->touch_cooldowns[e], env->v4_states[e]);
+            for (uint32_t ci = 0; ci < cars_per_env && ci < RL_MAX_CARS; ++ci) {
+                env->bots[e][ci].Reset();
+            }
+            env->predictors[e].Invalidate();
+            env->predictors[e].Update(world, rl::HeatseekerState{}, rl::cfg::BALL_PREDICTION_STEPS);
+            float* env_obs = c->out_obs + static_cast<size_t>(e) * cars_per_env * RL_OBS_DIM_V4;
+            uint8_t* env_mask = (c->out_mask != nullptr)
+                ? (c->out_mask + static_cast<size_t>(e) * cars_per_env * RL_ACT_LOGITS_DIM_V2)
+                : nullptr;
+            BuildObs104MasksAndUpdateOppTracker(
+                world, cars_per_env, env->prev_acts[e],
+                env->predictors[e].GetPrediction(), env->v4_states[e], env_obs, env_mask);
+        }
+    }, &ctx);
+    return 0;
+}
+
+int32_t BatchStepV6(
+    RLBatchEnv* b,
+    const float* actions_f32,
+    float* out_obs_104,
+    uint8_t* out_mask_90,
+    float* out_rewards_f32,
+    uint8_t* out_dones_u8,
+    float* out_info_f32) noexcept {
+    if (b == nullptr || actions_f32 == nullptr || out_obs_104 == nullptr ||
+        out_rewards_f32 == nullptr || out_dones_u8 == nullptr) {
+        return -1;
+    }
+    struct StepV6Ctx {
+        RLBatchEnv* b;
+        const float* actions;
+        float* out_obs;
+        uint8_t* out_mask;
+        float* out_rew;
+        uint8_t* out_done;
+        float* out_info;
+    } ctx{b, actions_f32, out_obs_104, out_mask_90, out_rewards_f32, out_dones_u8, out_info_f32};
+
+    b->pool->ParallelFor(b->cfg.num_envs, [](uint32_t begin, uint32_t end, void* raw_ctx) {
+        auto* ctxp = static_cast<StepV6Ctx*>(raw_ctx);
+        RLBatchEnv* env = ctxp->b;
+        const uint32_t cars_per_env = env->cars_per_env;
+        const uint32_t tick_skip = env->cfg.tick_skip;
+        const uint32_t max_ticks = env->cfg.max_episode_ticks;
+        const uint8_t team_size = static_cast<uint8_t>(env->cfg.team_size);
+        const float inv_skip = 1.0f / static_cast<float>(tick_skip);
+
+        for (uint32_t e = begin; e < end; ++e) {
+            rl::PhysicsWorld& world = *env->worlds[e];
+            for (uint32_t c = 0; c < cars_per_env && c < RL_MAX_CARS; ++c) {
+                const float* act = ctxp->actions +
+                                   (static_cast<size_t>(e) * cars_per_env + c) * RL_ACT_CHANNELS;
+                for (int k = 0; k < 8; ++k) {
+                    env->prev_acts[e][c][static_cast<size_t>(k)] = SanitizeAxis(act[k]);
+                }
+                world.SetCarInput(static_cast<uint8_t>(c), ToCarInputFromActionFloats(act));
+            }
+            RecordSlot0TelemetryV6(world.GetCar(0u), env->prev_acts[e][0].data(), env->v6_env_stats[e]);
+
+            std::array<float, RL_MAX_CARS> rewards{};
+            bool goal_scored = false;
+            rl::Team scoring_team = rl::Team::Blue;
+            uint32_t accum_pickups = 0u;
+
+            for (uint32_t sub = 0; sub < tick_skip; ++sub) {
+                const rl::Vec3 pre_ball_pos = world.GetBall().pos;
+                const rl::Vec3 pre_ball_vel = world.GetBall().vel;
+                std::array<float, RL_MAX_CARS> pre_boost{};
+                for (uint32_t c = 0; c < cars_per_env && c < RL_MAX_CARS; ++c) {
+                    pre_boost[c] = world.GetCar(static_cast<uint8_t>(c)).boost;
+                }
+
+                world.Step(rl::cfg::DT);
+                ++env->episode_ticks[e];
+
+                const rl::StepEvents& ev = world.LastStepEvents();
+                accum_pickups += ev.num_boost_pickups;
+                AccumulateV6Rewards(env->v6_rw, env->v6_env_stats[e], world, cars_per_env,
+                                    env->episode_ticks[e], env->prev_acts[e], pre_ball_pos, pre_ball_vel,
+                                    pre_boost, inv_skip, env->touch_cooldowns[e], env->v4_states[e], rewards);
+
+                if (ev.goal_scored) {
+                    goal_scored = true;
+                    scoring_team = ev.scoring_team;
+                    break;
+                }
+                if (env->episode_ticks[e] >= max_ticks) {
+                    break;
+                }
+            }
+
+            const bool timed_out = (!goal_scored && env->episode_ticks[e] >= max_ticks);
+            const uint8_t done = goal_scored ? 1u : (timed_out ? 2u : 0u);
+            ctxp->out_done[e] = done;
+
+            for (uint32_t c = 0; c < cars_per_env; ++c) {
+                ctxp->out_rew[static_cast<size_t>(e) * cars_per_env + c] = SanitizeFloat(rewards[c]);
+            }
+
+            if (ctxp->out_info != nullptr) {
+                float* info = ctxp->out_info + static_cast<size_t>(e) * 4u;
+                info[0] = (goal_scored && scoring_team == rl::Team::Blue) ? 1.0f : 0.0f;
+                info[1] = (goal_scored && scoring_team == rl::Team::Orange) ? 1.0f : 0.0f;
+                info[2] = SanitizeFloat(world.GetBall().vel.Length());
+                info[3] = static_cast<float>(accum_pickups);
+            }
+
+            if (done != 0u) {
+                ++env->v6_env_stats[e].episodes;
+                if (env->v4_states[e].is_kickoff_ep) {
+                    ++env->v6_env_stats[e].kickoff_episodes;
+                }
+                ResetEnvV6(world, env->match_cfg, team_size, env->rng_states[e],
+                           env->prev_acts[e], env->touch_cooldowns[e], env->v4_states[e]);
+                env->episode_ticks[e] = 0u;
+                for (uint32_t c = 0; c < cars_per_env && c < RL_MAX_CARS; ++c) {
+                    env->bots[e][c].Reset();
+                }
+                env->predictors[e].Invalidate();
+            }
+
+            env->predictors[e].Update(world, rl::HeatseekerState{}, rl::cfg::BALL_PREDICTION_STEPS);
+            float* env_obs = ctxp->out_obs + static_cast<size_t>(e) * cars_per_env * RL_OBS_DIM_V4;
+            uint8_t* env_mask = (ctxp->out_mask != nullptr)
+                ? (ctxp->out_mask + static_cast<size_t>(e) * cars_per_env * RL_ACT_LOGITS_DIM_V2)
+                : nullptr;
+            BuildObs104MasksAndUpdateOppTracker(
+                world, cars_per_env, env->prev_acts[e],
+                env->predictors[e].GetPrediction(), env->v4_states[e], env_obs, env_mask);
+        }
+    }, &ctx);
+    return 0;
+}
+
+int32_t BatchStepScriptedV6(
+    RLBatchEnv* b,
+    const float* slot0_actions_f32,
+    uint8_t opp_difficulty,
+    float* out_obs_104,
+    uint8_t* out_mask_90,
+    float* out_rewards_f32,
+    uint8_t* out_dones_u8,
+    float* out_info_f32) noexcept {
+    if (b == nullptr || b->cars_per_env < 2u || slot0_actions_f32 == nullptr ||
+        out_obs_104 == nullptr || out_rewards_f32 == nullptr || out_dones_u8 == nullptr) {
+        return -1;
+    }
+
+    const auto opp_diff = static_cast<rl::BotDifficulty>(
+        std::min<uint8_t>(opp_difficulty, static_cast<uint8_t>(rl::BotDifficulty::SSL)));
+
+    struct StepScrV6Ctx {
+        RLBatchEnv* b;
+        const float* slot0_actions;
+        rl::BotDifficulty opp_diff;
+        float* out_obs;
+        uint8_t* out_mask;
+        float* out_rew;
+        uint8_t* out_done;
+        float* out_info;
+    } ctx{b, slot0_actions_f32, opp_diff, out_obs_104, out_mask_90, out_rewards_f32, out_dones_u8, out_info_f32};
+
+    b->pool->ParallelFor(b->cfg.num_envs, [](uint32_t begin, uint32_t end, void* raw_ctx) {
+        auto* ctxp = static_cast<StepScrV6Ctx*>(raw_ctx);
+        RLBatchEnv* env = ctxp->b;
+        const uint32_t cars_per_env = env->cars_per_env;
+        const uint32_t tick_skip = env->cfg.tick_skip;
+        const uint32_t max_ticks = env->cfg.max_episode_ticks;
+        const uint8_t team_size = static_cast<uint8_t>(env->cfg.team_size);
+        const float inv_skip = 1.0f / static_cast<float>(tick_skip);
+
+        for (uint32_t e = begin; e < end; ++e) {
+            rl::PhysicsWorld& world = *env->worlds[e];
+            const float* act0 = ctxp->slot0_actions + static_cast<size_t>(e) * RL_ACT_CHANNELS;
+            for (int k = 0; k < 8; ++k) {
+                env->prev_acts[e][0][static_cast<size_t>(k)] = SanitizeAxis(act0[k]);
+            }
+            const rl::CarInput ext_s0 = ToCarInputFromActionFloats(act0);
+            RecordSlot0TelemetryV6(world.GetCar(0u), env->prev_acts[e][0].data(), env->v6_env_stats[e]);
+
+            std::array<float, RL_MAX_CARS> rewards{};
+            bool goal_scored = false;
+            rl::Team scoring_team = rl::Team::Blue;
+            uint32_t accum_pickups = 0u;
+            bool need_pred_refresh = false; // Already fresh from previous step/reset!
+
+            rl::MatchState ms{};
+            ms.phase = rl::MatchPhase::ActivePlay;
+
+            for (uint32_t sub = 0; sub < tick_skip; ++sub) {
+                const rl::Vec3 pre_ball_pos = world.GetBall().pos;
+                const rl::Vec3 pre_ball_vel = world.GetBall().vel;
+                std::array<float, RL_MAX_CARS> pre_boost{};
+                for (uint32_t c = 0; c < cars_per_env && c < RL_MAX_CARS; ++c) {
+                    pre_boost[c] = world.GetCar(static_cast<uint8_t>(c)).boost;
+                }
+
+                // Optimization: only re-run BallPredictor inside substeps if ball was just touched!
+                if (need_pred_refresh) {
+                    env->predictors[e].Update(world, ms.heatseeker, rl::cfg::BALL_PREDICTION_STEPS);
+                    need_pred_refresh = false;
+                }
+                const rl::BallPrediction& pred = env->predictors[e].GetPrediction();
+
+                world.SetCarInput(0u, ext_s0);
+                const rl::CarInput o_in = env->bots[e][1].ComputeInput(1u, world, ms, pred, ctxp->opp_diff);
+                world.SetCarInput(1u, o_in);
+
+                world.Step(rl::cfg::DT);
+                ++env->episode_ticks[e];
+
+                const rl::StepEvents& ev = world.LastStepEvents();
+                if (ev.num_ball_touches > 0u) {
+                    need_pred_refresh = true;
+                }
+                accum_pickups += ev.num_boost_pickups;
+                AccumulateV6Rewards(env->v6_rw, env->v6_env_stats[e], world, cars_per_env,
+                                    env->episode_ticks[e], env->prev_acts[e], pre_ball_pos, pre_ball_vel,
+                                    pre_boost, inv_skip, env->touch_cooldowns[e], env->v4_states[e], rewards);
+
+                if (ev.goal_scored) {
+                    goal_scored = true;
+                    scoring_team = ev.scoring_team;
+                    break;
+                }
+                if (env->episode_ticks[e] >= max_ticks) {
+                    break;
+                }
+            }
+
+            const bool timed_out = (!goal_scored && env->episode_ticks[e] >= max_ticks);
+            const uint8_t done = goal_scored ? 1u : (timed_out ? 2u : 0u);
+            ctxp->out_done[e] = done;
+
+            for (uint32_t c = 0; c < cars_per_env; ++c) {
+                ctxp->out_rew[static_cast<size_t>(e) * cars_per_env + c] = SanitizeFloat(rewards[c]);
+            }
+
+            if (ctxp->out_info != nullptr) {
+                float* info = ctxp->out_info + static_cast<size_t>(e) * 4u;
+                info[0] = (goal_scored && scoring_team == rl::Team::Blue) ? 1.0f : 0.0f;
+                info[1] = (goal_scored && scoring_team == rl::Team::Orange) ? 1.0f : 0.0f;
+                info[2] = SanitizeFloat(world.GetBall().vel.Length());
+                info[3] = static_cast<float>(accum_pickups);
+            }
+
+            if (done != 0u) {
+                ++env->v6_env_stats[e].episodes;
+                if (env->v4_states[e].is_kickoff_ep) {
+                    ++env->v6_env_stats[e].kickoff_episodes;
+                }
+                ResetEnvV6(world, env->match_cfg, team_size, env->rng_states[e],
+                           env->prev_acts[e], env->touch_cooldowns[e], env->v4_states[e]);
+                env->episode_ticks[e] = 0u;
+                for (uint32_t c = 0; c < cars_per_env && c < RL_MAX_CARS; ++c) {
+                    env->bots[e][c].Reset();
+                }
+                env->predictors[e].Invalidate();
+            }
+
+            env->predictors[e].Update(world, rl::HeatseekerState{}, rl::cfg::BALL_PREDICTION_STEPS);
+            float* env_obs = ctxp->out_obs + static_cast<size_t>(e) * cars_per_env * RL_OBS_DIM_V4;
+            uint8_t* env_mask = (ctxp->out_mask != nullptr)
+                ? (ctxp->out_mask + static_cast<size_t>(e) * cars_per_env * RL_ACT_LOGITS_DIM_V2)
+                : nullptr;
+            BuildObs104MasksAndUpdateOppTracker(
+                world, cars_per_env, env->prev_acts[e],
+                env->predictors[e].GetPrediction(), env->v4_states[e], env_obs, env_mask);
+        }
+    }, &ctx);
+    return 0;
+}
+
 } // namespace
 
 extern "C" {
@@ -1386,6 +2177,7 @@ RLBatchEnv* rl_batch_create(const RLBatchConfig* cfg) {
     env->touch_cooldowns.assign(cfg->num_envs, {});
     env->v4_states.assign(cfg->num_envs, {});
     env->v4_env_stats.assign(cfg->num_envs, {});
+    env->v6_env_stats.assign(cfg->num_envs, {});
     env->pool = std::make_unique<BatchThreadPool>(ResolveBatchThreadCount(cfg->num_envs));
 
     for (uint32_t e = 0; e < cfg->num_envs; ++e) {
@@ -2040,6 +2832,227 @@ int32_t rl_nn_eval_input_v3(
     uint32_t local_rng = (rng_state != nullptr) ? *rng_state : 0xA341316Cu;
     rl::CarInput ci{};
     if (!nn->policy.EvaluateV3(obs_88, temperature, local_rng, ci, out_action_8)) {
+        return -1;
+    }
+    if (rng_state != nullptr) {
+        *rng_state = local_rng;
+    }
+    out_input->throttle = ci.throttle;
+    out_input->steer = ci.steer;
+    out_input->pitch = ci.pitch;
+    out_input->yaw = ci.yaw;
+    out_input->roll = ci.roll;
+    out_input->jump = ci.jump ? 1u : 0u;
+    out_input->boost = ci.boost ? 1u : 0u;
+    out_input->handbrake = ci.handbrake ? 1u : 0u;
+    out_input->use_item = ci.use_item ? 1u : 0u;
+    return 0;
+}
+
+void rl_get_lookup_table_90_v6(float* out_90x8) {
+    if (out_90x8 == nullptr) {
+        return;
+    }
+    const auto& tbl = rl::nn::GetLookupTable90V6();
+    for (uint32_t i = 0u; i < rl::nn::kActLogitsDimV2; ++i) {
+        for (uint32_t k = 0u; k < 8u; ++k) {
+            out_90x8[i * 8u + k] = tbl[i][k];
+        }
+    }
+}
+
+int32_t rl_world_action_mask_90(
+    const RLWorld* w,
+    uint8_t car_index,
+    uint8_t prev_jump,
+    uint8_t* out_mask_90) {
+    if (w == nullptr || out_mask_90 == nullptr || car_index >= w->world.NumCars()) {
+        return -1;
+    }
+    const rl::CarState& car = w->world.GetCar(car_index);
+    rl::nn::ComputeActionMask90(car, prev_jump != 0u, out_mask_90);
+    return 0;
+}
+
+int32_t rl_nn_eval_input_v3_masked(
+    const RLNNHandle* nn,
+    const float* obs_88,
+    const uint8_t* action_mask_90,
+    uint8_t use_v6_lut,
+    float temperature,
+    uint32_t* rng_state,
+    RLCarInput* out_input,
+    float* out_action_8) {
+    if (nn == nullptr || obs_88 == nullptr || out_input == nullptr) {
+        return -1;
+    }
+    uint32_t local_rng = (rng_state != nullptr) ? *rng_state : 0xA341316Cu;
+    rl::CarInput ci{};
+    if (!nn->policy.EvaluateV3Masked(
+            obs_88, action_mask_90, use_v6_lut != 0u, temperature, local_rng, ci, out_action_8)) {
+        return -1;
+    }
+    if (rng_state != nullptr) {
+        *rng_state = local_rng;
+    }
+    out_input->throttle = ci.throttle;
+    out_input->steer = ci.steer;
+    out_input->pitch = ci.pitch;
+    out_input->yaw = ci.yaw;
+    out_input->roll = ci.roll;
+    out_input->jump = ci.jump ? 1u : 0u;
+    out_input->boost = ci.boost ? 1u : 0u;
+    out_input->handbrake = ci.handbrake ? 1u : 0u;
+    out_input->use_item = ci.use_item ? 1u : 0u;
+    return 0;
+}
+
+int32_t rl_world_build_obs104(
+    RLWorld* w,
+    uint8_t car_index,
+    const float* prev_act_8,
+    const float* opp_prev_vel_3,
+    float* out_obs_104) {
+    if (w == nullptr || out_obs_104 == nullptr || car_index >= w->world.NumCars()) {
+        return -1;
+    }
+    w->predictor.Update(w->world, rl::HeatseekerState{}, rl::cfg::BALL_PREDICTION_STEPS);
+    rl::Vec3 opp_prev_v{};
+    const rl::Vec3* opp_prev_ptr = nullptr;
+    if (opp_prev_vel_3 != nullptr &&
+        std::isfinite(opp_prev_vel_3[0]) &&
+        std::isfinite(opp_prev_vel_3[1]) &&
+        std::isfinite(opp_prev_vel_3[2])) {
+        opp_prev_v = rl::Vec3{opp_prev_vel_3[0], opp_prev_vel_3[1], opp_prev_vel_3[2]};
+        opp_prev_ptr = &opp_prev_v;
+    }
+    rl::nn::BuildCanonicalObs104(
+        w->world,
+        car_index,
+        prev_act_8,
+        w->predictor.GetPrediction(),
+        opp_prev_ptr,
+        out_obs_104);
+    return 0;
+}
+
+int32_t rl_batch_set_v6_reward_weights(RLBatchEnv* b, const RLV6RewardWeights* rw) {
+    if (b == nullptr || rw == nullptr) {
+        return -1;
+    }
+    b->v6_rw.w_goal = std::max(0.0f, SanitizeFloat(rw->w_goal));
+    b->v6_rw.w_field_pos_delta = std::max(0.0f, SanitizeFloat(rw->w_field_pos_delta));
+    b->v6_rw.w_ball_vel_to_goal = std::max(0.0f, SanitizeFloat(rw->w_ball_vel_to_goal));
+    b->v6_rw.w_save_boost = std::max(0.0f, SanitizeFloat(rw->w_save_boost));
+    b->v6_rw.w_boost_pickup = std::max(0.0f, SanitizeFloat(rw->w_boost_pickup));
+    b->v6_rw.w_speed_momentum = std::max(0.0f, SanitizeFloat(rw->w_speed_momentum));
+    b->v6_rw.w_car_to_ball = std::max(0.0f, SanitizeFloat(rw->w_car_to_ball));
+    b->v6_rw.w_straight_hb_pen = std::max(0.0f, SanitizeFloat(rw->w_straight_hb_pen));
+    b->v6_rw.w_touch = std::max(0.0f, SanitizeFloat(rw->w_touch));
+    b->v6_rw.w_first_touch = std::max(0.0f, SanitizeFloat(rw->w_first_touch));
+    b->v6_rw.w_kickoff_win = std::max(0.0f, SanitizeFloat(rw->w_kickoff_win));
+    b->v6_rw.w_shot = std::max(0.0f, SanitizeFloat(rw->w_shot));
+    b->v6_rw.w_save = std::max(0.0f, SanitizeFloat(rw->w_save));
+    b->v6_rw.w_aerial_hit = std::max(0.0f, SanitizeFloat(rw->w_aerial_hit));
+    b->v6_rw.w_demo = std::max(0.0f, SanitizeFloat(rw->w_demo));
+    b->v6_rw.w_smart_flip = std::max(0.0f, SanitizeFloat(rw->w_smart_flip));
+    return 0;
+}
+
+int32_t rl_batch_pop_v6_stats(RLBatchEnv* b, RLV6Stats* out_stats) {
+    if (b == nullptr || out_stats == nullptr) {
+        return -1;
+    }
+    RLV6Stats total{};
+    for (auto& st : b->v6_env_stats) {
+        total.episodes += st.episodes;
+        total.goals_blue += st.goals_blue;
+        total.goals_orange += st.goals_orange;
+        total.shots += st.shots;
+        total.saves += st.saves;
+        total.epic_saves += st.epic_saves;
+        total.aerial_hits += st.aerial_hits;
+        total.first_touches += st.first_touches;
+        total.kickoff_wins += st.kickoff_wins;
+        total.demos += st.demos;
+        total.large_pads += st.large_pads;
+        total.small_pads += st.small_pads;
+        total.smart_flips += st.smart_flips;
+        total.agent_steps += st.agent_steps;
+        total.ground_steps += st.ground_steps;
+        total.ground_hb_steps += st.ground_hb_steps;
+        total.empty_boost_steps += st.empty_boost_steps;
+        total.supersonic_steps += st.supersonic_steps;
+        total.air_steps += st.air_steps;
+        total.kickoff_episodes += st.kickoff_episodes;
+        total.kickoff_ft_slot0 += st.kickoff_ft_slot0;
+        total.sum_boost += st.sum_boost;
+        total.sum_speed_kmh += st.sum_speed_kmh;
+        total.sum_abs_goal += st.sum_abs_goal;
+        total.sum_abs_field += st.sum_abs_field;
+        total.sum_abs_b2g += st.sum_abs_b2g;
+        total.sum_abs_save_boost += st.sum_abs_save_boost;
+        total.sum_abs_pickup += st.sum_abs_pickup;
+        total.sum_abs_speed += st.sum_abs_speed;
+        total.sum_abs_c2b += st.sum_abs_c2b;
+        total.sum_abs_hb_pen += st.sum_abs_hb_pen;
+        total.sum_abs_touch += st.sum_abs_touch;
+        total.sum_abs_kickoff += st.sum_abs_kickoff;
+        total.sum_abs_events += st.sum_abs_events;
+        total.sum_abs_flip += st.sum_abs_flip;
+        st = RLV6Stats{};
+    }
+    *out_stats = total;
+    return 0;
+}
+
+int32_t rl_batch_reset_v6(
+    RLBatchEnv* b,
+    float* out_obs_104_f32,
+    uint8_t* out_mask_90_u8) {
+    return BatchResetV6(b, out_obs_104_f32, out_mask_90_u8);
+}
+
+int32_t rl_batch_step_v6(
+    RLBatchEnv* b,
+    const float* actions_f32,
+    float* out_obs_104_f32,
+    uint8_t* out_mask_90_u8,
+    float* out_rewards_f32,
+    uint8_t* out_dones_u8,
+    float* out_info_f32) {
+    return BatchStepV6(
+        b, actions_f32, out_obs_104_f32, out_mask_90_u8, out_rewards_f32, out_dones_u8, out_info_f32);
+}
+
+int32_t rl_batch_step_scripted_v6(
+    RLBatchEnv* b,
+    const float* slot0_actions_f32,
+    uint8_t opp_difficulty,
+    float* out_obs_104_f32,
+    uint8_t* out_mask_90_u8,
+    float* out_rewards_f32,
+    uint8_t* out_dones_u8,
+    float* out_info_f32) {
+    return BatchStepScriptedV6(
+        b, slot0_actions_f32, opp_difficulty, out_obs_104_f32, out_mask_90_u8,
+        out_rewards_f32, out_dones_u8, out_info_f32);
+}
+
+int32_t rl_nn_eval_input_v4(
+    const RLNNHandle* nn,
+    const float* obs_104,
+    const uint8_t* action_mask_90,
+    float temperature,
+    uint32_t* rng_state,
+    RLCarInput* out_input,
+    float* out_action_8) {
+    if (nn == nullptr || obs_104 == nullptr || out_input == nullptr) {
+        return -1;
+    }
+    uint32_t local_rng = (rng_state != nullptr) ? *rng_state : 0xA341316Cu;
+    rl::CarInput ci{};
+    if (!nn->policy.EvaluateV4(obs_104, action_mask_90, temperature, local_rng, ci, out_action_8)) {
         return -1;
     }
     if (rng_state != nullptr) {

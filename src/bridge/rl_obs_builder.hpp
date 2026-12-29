@@ -15,6 +15,7 @@ namespace rl::nn {
 inline constexpr uint32_t kCanonicalObsDim = 52u;
 inline constexpr uint32_t kCanonicalObsDimV2 = 64u;
 inline constexpr uint32_t kCanonicalObsDimV3 = 88u;
+inline constexpr uint32_t kCanonicalObsDimV4 = 104u;
 
 [[nodiscard]] inline float SanitizeObsValue(float v) noexcept {
     return std::isfinite(v) ? v : 0.0f;
@@ -354,6 +355,112 @@ inline void BuildCanonicalObs88(
 
     for (uint32_t i = 64u; i < kCanonicalObsDimV3; ++i) {
         out_obs_88[i] = SanitizeObsValue(out_obs_88[i]);
+    }
+}
+
+// V6 104-float canonical symmetric observation:
+//   [0..87]   exact BuildCanonicalObs88
+//   [88..89]  nearest active small boost pad (car-local yaw/pi, clamp(dist/6000, 0, 2))
+//   [90..95]  6 large boost pad cooldown timers / 10.0s in canonical team order (0 when active)
+//   [96..98]  car-local ball velocity / BALL_MAX_SPEED (clamped [-2, 2])
+//   [99]      is_kickoff (1.0 when ball untouched at center with |vel| < 5, else 0.0)
+//   [100]     handbrake_val [0, 1]
+//   [101]     car_speed_norm (|car.vel| / CAR_MAX_SPEED)
+//   [102]     ball_to_own_goal_dist_norm (dist(ball, own_goal) / (2 * ARENA_EXTENT_Y))
+//   [103]     opp_has_flip (1.0 if closest active opponent has flip, else 0.0)
+inline void BuildCanonicalObs104(
+    const PhysicsWorld& world,
+    uint8_t car_index,
+    const float* prev_act_8,
+    const BallPrediction& prediction,
+    const Vec3* opp_prev_vel,
+    float* out_obs_104) noexcept {
+    if (out_obs_104 == nullptr || car_index >= world.NumCars()) {
+        return;
+    }
+
+    BuildCanonicalObs88(world, car_index, prev_act_8, prediction, opp_prev_vel, out_obs_104);
+
+    const CarState& c = world.GetCar(car_index);
+    const BallState& ball = world.GetBall();
+    const bool is_orange = (c.team == Team::Orange);
+    const auto& pads = world.GetBoostPads();
+
+    // [88..89] Nearest active SMALL boost pad in car-local coords
+    float best_sm_d2 = std::numeric_limits<float>::infinity();
+    Vec3 best_sm_pos = Vec3::Zero();
+    bool found_sm = false;
+    for (size_t i = 0; i < pads.size(); ++i) {
+        if (pads[i].is_large || !pads[i].is_active) {
+            continue;
+        }
+        const float d2 = Vec3::DistanceSq(c.pos, pads[i].pos);
+        if (d2 < best_sm_d2) {
+            best_sm_d2 = d2;
+            best_sm_pos = pads[i].pos;
+            found_sm = true;
+        }
+    }
+    constexpr float kInvPi = 1.0f / 3.14159265358979323846f;
+    if (found_sm) {
+        const Vec3 local_sm = c.orient.UnrotateVec(best_sm_pos - c.pos);
+        out_obs_104[88] = std::atan2(local_sm.y, local_sm.x) * kInvPi;
+        out_obs_104[89] = std::clamp(local_sm.Length() / 6000.0f, 0.0f, 2.0f);
+    } else {
+        out_obs_104[88] = 0.0f;
+        out_obs_104[89] = 2.0f;
+    }
+
+    // [90..95] 6 large boost pad cooldown timers in canonical team order
+    static constexpr std::array<uint8_t, 6> kBluePadOrder = {0, 1, 2, 3, 4, 5};
+    static constexpr std::array<uint8_t, 6> kOrangePadOrder = {5, 4, 3, 2, 1, 0};
+    const auto& pad_order = is_orange ? kOrangePadOrder : kBluePadOrder;
+    for (int i = 0; i < 6; ++i) {
+        const auto& pad = pads[pad_order[static_cast<size_t>(i)]];
+        out_obs_104[90 + i] = pad.is_active ? 0.0f : std::clamp(pad.cooldown_timer / 10.0f, 0.0f, 1.0f);
+    }
+
+    // [96..98] Car-local ball velocity
+    const Vec3 local_ball_vel = c.orient.UnrotateVec(ball.vel);
+    out_obs_104[96] = std::clamp(local_ball_vel.x / cfg::BALL_MAX_SPEED, -2.0f, 2.0f);
+    out_obs_104[97] = std::clamp(local_ball_vel.y / cfg::BALL_MAX_SPEED, -2.0f, 2.0f);
+    out_obs_104[98] = std::clamp(local_ball_vel.z / cfg::BALL_MAX_SPEED, -2.0f, 2.0f);
+
+    // [99] is_kickoff
+    const bool is_ko = !ball.has_been_touched &&
+                       (ball.pos.x * ball.pos.x + ball.pos.y * ball.pos.y < 2500.0f) &&
+                       (ball.vel.LengthSq() < 25.0f);
+    out_obs_104[99] = is_ko ? 1.0f : 0.0f;
+
+    // [100] handbrake_val
+    out_obs_104[100] = std::clamp(c.handbrake_val, 0.0f, 1.0f);
+
+    // [101] car_speed_norm
+    out_obs_104[101] = std::clamp(c.vel.Length() / cfg::CAR_MAX_SPEED, 0.0f, 1.5f);
+
+    // [102] ball_to_own_goal_dist_norm
+    const Vec3 own_goal_world{
+        0.0f,
+        is_orange ? cfg::ARENA_EXTENT_Y : -cfg::ARENA_EXTENT_Y,
+        0.0f
+    };
+    out_obs_104[102] = std::clamp(
+        Vec3::Distance(ball.pos, own_goal_world) / (2.0f * cfg::ARENA_EXTENT_Y), 0.0f, 1.5f);
+
+    // [103] opp_has_flip
+    const CarState* chosen_opp = FindClosestOpponent(world, c);
+    if (chosen_opp != nullptr && !chosen_opp->is_demolished) {
+        const bool opp_flip =
+            chosen_opp->on_ground ||
+            (!chosen_opp->has_double_jumped && !chosen_opp->has_flipped &&
+             (!chosen_opp->has_jumped || chosen_opp->air_time_since_jump <= cfg::FLIP_WINDOW_SECONDS));
+        out_obs_104[103] = opp_flip ? 1.0f : 0.0f;
+    } else {
+        out_obs_104[103] = 0.0f;
+    }
+
+    for (uint32_t i = 88u; i < kCanonicalObsDimV4; ++i) {
+        out_obs_104[i] = SanitizeObsValue(out_obs_104[i]);
     }
 }
 
