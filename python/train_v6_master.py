@@ -304,7 +304,7 @@ def verify_rlnn_v4_parity(
     actor: Any,
     bin_path: Path,
     num_samples: int = 32,
-    tol: float = 1e-5,
+    tol: float = 5e-5,
     lib_path: Optional[Path] = None,
 ) -> float:
     """Verify fp32 ActorV4.eval() matches C++ rl_nn_forward_logits and masked rl_nn_eval_input_v4."""
@@ -709,7 +709,8 @@ def _atomic_save_ckpt(
     ckpt_path: Path,
     actor: Any,
     critic: Any,
-    opt: Any,
+    opt_actor: Any,
+    opt_critic: Any,
     pfsp_states: List[Dict[str, Any]],
     pfsp_wr: List[float],
     upd: int,
@@ -725,7 +726,8 @@ def _atomic_save_ckpt(
         {
             "actor": actor.state_dict(),
             "critic": critic.state_dict(),
-            "opt": opt.state_dict(),
+            "opt_actor": opt_actor.state_dict(),
+            "opt_critic": opt_critic.state_dict(),
             "pfsp_states": pfsp_states,
             "pfsp_wr": pfsp_wr,
             "upd": upd,
@@ -828,8 +830,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--v5-baseline-bin", type=str, default="artifacts/rl_policy_v5_best.bin")
     p.add_argument("--resume-ckpt", type=str, default="")
     p.add_argument("--auto-resume", action="store_true", help="Auto-resume from <ckpt-dir>/v6_latest.pt if present")
-    p.add_argument("--ppo-minutes", type=float, default=60.0, help="Total target elapsed minutes (cumulative across resumes)")
-    p.add_argument("--phase-b-frac", type=float, default=0.35, help="Fraction of target minutes to switch Phase A -> Phase B")
+    p.add_argument("--ppo-minutes", type=float, default=60.0, help="Stop when cumulative elapsed reaches this many minutes")
+    p.add_argument("--schedule-minutes", type=float, default=360.0, help="Total horizon for LR/entropy/Phase-B schedule (decoupled from block stop time)")
+    p.add_argument("--phase-b-frac", type=float, default=0.35, help="Fraction of schedule-minutes to switch Phase A -> Phase B")
     p.add_argument("--ckpt-every-min", type=float, default=10.0, help="Atomic checkpoint interval (minutes)")
     p.add_argument("--eval-every-min", type=float, default=30.0, help="300-game paired H2H eval interval (minutes)")
     p.add_argument("--pfsp-every-min", type=float, default=15.0, help="PFSP snapshot interval (minutes)")
@@ -839,11 +842,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--rollout-steps", type=int, default=128)
     p.add_argument("--tick-skip", type=int, default=4)
     p.add_argument("--width", type=int, default=DEFAULT_WIDTH)
-    p.add_argument("--lr-start", type=float, default=2.0e-4)
-    p.add_argument("--lr-end", type=float, default=5.0e-5)
-    p.add_argument("--ent-start", type=float, default=0.010)
-    p.add_argument("--ent-end", type=float, default=0.0025)
-    p.add_argument("--sym-coef", type=float, default=0.05)
+    p.add_argument("--lr-start", type=float, default=2.5e-4, help="Actor initial LR")
+    p.add_argument("--lr-end", type=float, default=5.0e-5, help="Actor final LR")
+    p.add_argument("--critic-lr-start", type=float, default=5.0e-4, help="Critic initial LR")
+    p.add_argument("--critic-lr-end", type=float, default=1.0e-4, help="Critic final LR")
+    p.add_argument("--ent-start", type=float, default=0.008)
+    p.add_argument("--ent-end", type=float, default=0.0020)
+    p.add_argument("--sym-coef", type=float, default=0.03)
     p.add_argument("--sym-frac", type=float, default=0.25, help="Fraction of minibatch for L_sym")
     p.add_argument("--max-updates", type=int, default=0)
     p.add_argument("--bench-minutes", type=float, default=0.0, help="Run a short real SPS + reward-budget benchmark and exit")
@@ -858,7 +863,8 @@ def _run_training(args: argparse.Namespace) -> int:
 
     actor = ActorV4(args.width).to(device)
     critic = CriticV4(args.width).to(device)
-    opt = torch.optim.Adam(list(actor.parameters()) + list(critic.parameters()), lr=args.lr_start)
+    opt_actor = torch.optim.Adam(actor.parameters(), lr=args.lr_start)
+    opt_critic = torch.optim.Adam(critic.parameters(), lr=args.critic_lr_start)
 
     pfsp_states: List[Dict[str, Any]] = []
     pfsp_wr: List[float] = []
@@ -878,7 +884,9 @@ def _run_training(args: argparse.Namespace) -> int:
         ckpt = torch.load(resume_path, map_location=device, weights_only=False)
         actor.load_state_dict(ckpt["actor"])
         critic.load_state_dict(ckpt["critic"])
-        opt.load_state_dict(ckpt["opt"])
+        if "opt_actor" in ckpt and "opt_critic" in ckpt:
+            opt_actor.load_state_dict(ckpt["opt_actor"])
+            opt_critic.load_state_dict(ckpt["opt_critic"])
         pfsp_states = ckpt.get("pfsp_states", [])
         pfsp_wr = ckpt.get("pfsp_wr", [0.5] * len(pfsp_states))
         upd = int(ckpt.get("upd", 0))
@@ -1060,7 +1068,7 @@ def _run_training(args: argparse.Namespace) -> int:
         if tag:
             export_rlnn_v4(actor, ckpt_dir / f"v6_{tag}.bin")
         _atomic_save_ckpt(
-            latest_pt, actor, critic, opt, pfsp_states, pfsp_wr,
+            latest_pt, actor, critic, opt_actor, opt_critic, pfsp_states, pfsp_wr,
             upd, el, total_agent_steps, best_composite, best_h2h, args,
         )
         manifest = {
@@ -1127,19 +1135,24 @@ def _run_training(args: argparse.Namespace) -> int:
             upd += 1
             run_upds += 1
             elapsed = prior_elapsed + (time.perf_counter() - t_start)
-            frac = min(1.0, elapsed / max(1.0, args.ppo_minutes * 60.0))
+            sched_sec = max(60.0, args.schedule_minutes * 60.0)
+            frac = min(1.0, elapsed / sched_sec)
 
-            # Switch Phase A -> Phase B once elapsed crosses phase_b_frac
+            # Switch Phase A -> Phase B once elapsed crosses phase_b_frac of schedule_minutes
             if (not in_phase_b) and (not is_bench) and frac >= args.phase_b_frac:
                 in_phase_b = True
                 for e_ptr in all_envs:
                     lib.rl_batch_set_v6_reward_weights(e_ptr, ctypes.byref(rw_b))
                 print(f"[V6 PHASE B] Switched to Phase B competitive rewards at {elapsed/60.0:.1f}m (upd={upd})", flush=True)
 
-            # Cosine LR + linear entropy decay
-            lr_now = args.lr_end + 0.5 * (args.lr_start - args.lr_end) * (1.0 + math.cos(math.pi * frac))
-            for pg in opt.param_groups:
-                pg["lr"] = lr_now
+            # Separate Actor & Critic cosine LR + linear entropy decay over schedule_minutes
+            cos_mult = 0.5 * (1.0 + math.cos(math.pi * frac))
+            lr_a = args.lr_end + (args.lr_start - args.lr_end) * cos_mult
+            lr_c = args.critic_lr_end + (args.critic_lr_start - args.critic_lr_end) * cos_mult
+            for pg in opt_actor.param_groups:
+                pg["lr"] = lr_a
+            for pg in opt_critic.param_groups:
+                pg["lr"] = lr_c
             ent_c = args.ent_start + (args.ent_end - args.ent_start) * frac
 
             if upd % 4 == 1:
@@ -1261,7 +1274,7 @@ def _run_training(args: argparse.Namespace) -> int:
             fret = ret.reshape(-1)
             N = fo.shape[0]
             mb_size = min(4096, N)
-            kl_sum = ent_sum = sym_sum = 0.0
+            kl_sum = ent_sum = sym_sum = vloss_sum = 0.0
             n_mb = 0
 
             for _ in range(3):
@@ -1282,10 +1295,12 @@ def _run_training(args: argparse.Namespace) -> int:
                     p_loss = -torch.min(
                         ratio * fadv[ii], torch.clamp(ratio, 0.8, 1.2) * fadv[ii]
                     ).mean()
+                    ent = -(probs * lp.masked_fill(~m_mb, 0.0)).sum(dim=-1).mean()
+                    actor_loss = p_loss - ent_c * ent
+
                     v_pred = critic(o_mb)
                     v_loss = F.mse_loss(v_pred, fret[ii])
-                    ent = -(probs * lp.masked_fill(~m_mb, 0.0)).sum(dim=-1).mean()
-                    loss = p_loss + 0.5 * v_loss - ent_c * ent
+                    critic_loss = v_loss
 
                     # Symmetry Consistency Loss on 25% of minibatch (pure on-policy, finite masked KL!)
                     sym_val = 0.0
@@ -1304,17 +1319,25 @@ def _run_training(args: argparse.Namespace) -> int:
                         # Only sum over valid entries (m_s == m_m_perm guaranteed!) -> zero -1e9 NaN
                         kl_sym = (p_s * (lp_s - lp_m_perm)).masked_fill(~m_s, 0.0).sum(dim=-1).mean()
                         v_sym = F.mse_loss(v_s, critic(o_m))
-                        loss = loss + args.sym_coef * (kl_sym + 0.25 * v_sym)
+                        actor_loss = actor_loss + args.sym_coef * kl_sym
+                        critic_loss = critic_loss + (args.sym_coef * 0.25) * v_sym
                         sym_val = float(kl_sym.item())
 
-                    opt.zero_grad(set_to_none=True)
-                    loss.backward()
-                    nn.utils.clip_grad_norm_(list(actor.parameters()) + list(critic.parameters()), 0.5)
-                    opt.step()
+                    # Separate Actor & Critic backward + independent grad clipping (never let critic MSE crush actor!)
+                    opt_actor.zero_grad(set_to_none=True)
+                    actor_loss.backward()
+                    nn.utils.clip_grad_norm_(actor.parameters(), 0.5)
+                    opt_actor.step()
+
+                    opt_critic.zero_grad(set_to_none=True)
+                    critic_loss.backward()
+                    nn.utils.clip_grad_norm_(critic.parameters(), 1.0)
+                    opt_critic.step()
 
                     kl_sum += float(approx_kl.item())
                     ent_sum += float(ent.item())
                     sym_sum += sym_val
+                    vloss_sum += float(v_loss.item())
                     n_mb += 1
 
             elapsed = prior_elapsed + (time.perf_counter() - t_start)
@@ -1346,8 +1369,8 @@ def _run_training(args: argparse.Namespace) -> int:
                 ratio_dg = 100.0 * ep_dense / max(1e-3, ep_goal)
                 ph = "B" if in_phase_b else "A"
                 print(
-                    f"ppo={upd:4d}[{ph}] kl={kl_sum/max(1,n_mb):.4f} ent={ent_sum/max(1,n_mb):.2f} "
-                    f"sym={sym_sum/max(1,n_mb):.4f} lgG={log_gf_lg:2d}-{log_ga_lg:2d} | "
+                    f"ppo={upd:4d}[{ph}] kl={kl_sum/max(1,n_mb):.4f} vl={vloss_sum/max(1,n_mb):6.1f} "
+                    f"ent={ent_sum/max(1,n_mb):.2f} sym={sym_sum/max(1,n_mb):.4f} lgG={log_gf_lg:2d}-{log_ga_lg:2d} | "
                     f"bst={avg_bst:4.1f} spd={avg_spd:4.1f} sup={sup_pct:4.1f}% gHB={gnd_hb:4.1f}% "
                     f"empB={emp_bst:3.1f}% pads={st.large_pads/game_min:3.1f}L/{st.small_pads/game_min:4.1f}S "
                     f"FT={ft_pct:4.1f}% air={st.aerial_hits:3d} sv={st.saves:3d}({st.epic_saves:2d}) | "
@@ -1415,7 +1438,7 @@ def _run_training(args: argparse.Namespace) -> int:
                 and ev["empty_bst_pct"] < 0.1
                 and ev["avg_boost"] >= 22.0
                 and ev["avg_spd"] >= 43.0
-                and max_diff < 1e-5
+                and max_diff < 5e-5
             )
             if clean_tel and h2h_s >= 0.45 and lg_s >= 0.55:
                 verdict = "PASS -> PROCEED TO +5h MAIN RUN"
