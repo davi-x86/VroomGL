@@ -136,16 +136,40 @@ jobs:
     needs: [build-linux, build-windows, build-android]
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
-          path: artifacts
+          path: release-artifacts
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          tag = os.environ["TAG"]
+          p = Path("CHANGELOG.md")
+          notes = ""
+          if p.exists():
+              txt = p.read_text(encoding="utf-8")
+              m = re.search(rf"^## \[{re.escape(tag)}\][^\n]*\n(.*?)(?=^## \[|\Z)", txt, re.M | re.S)
+              if m:
+                  notes = m.group(1).strip()
+          Path("release_notes.md").write_text(notes + "\n" if notes else "", encoding="utf-8")
+          print(f"Extracted {len(notes)} chars of release notes for {tag}")
+          PY
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           name: vroomGL ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          body_path: release_notes.md
+          generate_release_notes: true
           files: |
-            artifacts/vroomGL-linux-x64/vroomGL-linux-x64.tar.gz
-            artifacts/vroomGL-win64/vroomGL-win64.zip
-            artifacts/vroomGL-android-universal/vroomGL-android-universal.apk
+            release-artifacts/vroomGL-linux-x64/vroomGL-linux-x64.tar.gz
+            release-artifacts/vroomGL-win64/vroomGL-win64.zip
+            release-artifacts/vroomGL-android-universal/vroomGL-android-universal.apk
