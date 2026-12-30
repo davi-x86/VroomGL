@@ -133,7 +133,13 @@ enum class PlayCalloutType : uint8_t {
     FirstTouch = 1,
     AerialHit = 2,
     EpicSave = 3,
-    Demolition = 4
+    Demolition = 4,
+    ShotOnGoal = 5,
+    Save = 6,
+    Assist = 7,
+    ClearBall = 8,
+    CenterBall = 9,
+    Goal = 10
 };
 
 enum class ControllerType : uint8_t {
@@ -445,6 +451,7 @@ struct BallState {
     float frozen_timer = 0.0f;
     int8_t spiked_by_car_id = -1; // -1 if free
     bool is_beach_ball = false;
+    bool is_exploded = false;     // true after goal explosion (disables ball collision & hides ball in replay)
 };
 
 struct StepEvents {
@@ -567,7 +574,7 @@ struct MatchState {
     RumbleState rumble{};
     bool first_touch_awarded = false;
     uint8_t num_active_callouts = 0;
-    std::array<PlayCalloutEvent, 4> active_callouts{};
+    std::array<PlayCalloutEvent, 6> active_callouts{};
     TrainingPackState training{};
     GameMode mode = GameMode::Soccar;
 };

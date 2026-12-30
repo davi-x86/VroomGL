@@ -61,21 +61,37 @@ void SoccarMode::BeginReplayOrFinish(MatchState& state, const PhysicsWorld& worl
         const int32_t earliest = buffered - fallback_window;
         int32_t start_idx = earliest;
 
-        // 1. Find the actual goal-crossing frame (excluding the post-goal celebration tail!)
+        // 1. Find the exact goal-crossing frame (last frame before ball.is_exploded flips true;
+        //    falls back to goal-plane check if is_exploded was never set)
         int32_t goal_idx = buffered - 1;
-        for (int32_t i = buffered - 1; i > earliest; --i) {
-            if (std::fabs(buf.GetFrame(i).ball.pos.y) <= cfg::ARENA_EXTENT_Y + cfg::BALL_RADIUS) {
-                goal_idx = i;
+        bool found_exploded_edge = false;
+        for (int32_t i = earliest + 1; i < buffered; ++i) {
+            if (buf.GetFrame(i).ball.is_exploded && !buf.GetFrame(i - 1).ball.is_exploded) {
+                goal_idx = i - 1;
+                found_exploded_edge = true;
                 break;
             }
         }
+        if (!found_exploded_edge) {
+            for (int32_t i = buffered - 1; i > earliest; --i) {
+                if (std::fabs(buf.GetFrame(i).ball.pos.y) <= cfg::ARENA_EXTENT_Y + cfg::BALL_RADIUS) {
+                    goal_idx = i;
+                    break;
+                }
+            }
+        }
 
-        // 2. Walk backward from goal_idx to find the start of the decisive touch/dribble:
-        //    - Normal goal: scoring team's decisive touch.
-        //    - Own goal: defending team's last touch that knocked it in.
+        // Keep ~1.5s of post-goal explosion/celebration aftermath in the replay
+        constexpr int32_t kReplayPostGoalTicks = 180; // 1.5s
+        const int32_t end_idx = std::min(buffered, goal_idx + 1 + kReplayPostGoalTicks);
+
+        // 2. Walk backward from goal_idx to capture the full goal buildup (shot + pass/dribble):
+        //    - Guarantees at least 4.5s pre-goal (up to full available buffer since kickoff)
+        //    - Adds 2.0s lead-in before the decisive shot / setup touch so shots are never clipped
         const BallState& goal_ball = buf.GetFrame(goal_idx).ball;
-        constexpr int32_t kMinPreGoalTicks = 420; // always show >= 3.5s before the ball crosses the line!
-        constexpr int32_t kLeadInTicks = 180;     // 1.5s run-up before the decisive touch
+        constexpr int32_t kMinPreGoalTicks = 540;   // >= 4.5s before goal crossing
+        constexpr int32_t kLeadInTicks = 240;       // 2.0s run-up before the decisive shot/setup
+        constexpr int32_t kSetupSearchTicks = 300;  // up to 2.5s earlier for teammate pass/setup
         const int32_t max_start = std::max(earliest, goal_idx - kMinPreGoalTicks);
 
         if (goal_ball.has_been_touched) {
@@ -96,14 +112,33 @@ void SoccarMode::BeginReplayOrFinish(MatchState& state, const PhysicsWorld& worl
                 const float dv_sq = (cur.vel - prev.vel).LengthSq();
                 const bool same_target =
                     (cur.last_touch_car_id == target_car && cur.last_touch_team == target_team);
-                if (same_target && (owner_changed || dv_sq > 260.0f * 260.0f)) {
+                if (same_target && (owner_changed || dv_sq > 220.0f * 220.0f)) {
                     touch_idx = i;
                     break;
                 }
             }
 
             if (touch_idx >= 0) {
-                start_idx = std::clamp(touch_idx - kLeadInTicks, earliest, max_start);
+                // Also capture an earlier same-team pass / dribble initiation if within setup window
+                int32_t anchor_idx = touch_idx;
+                const int32_t setup_floor = std::max(earliest, touch_idx - kSetupSearchTicks);
+                for (int32_t i = touch_idx - 1; i > setup_floor; --i) {
+                    const BallState& cur = buf.GetFrame(i).ball;
+                    const BallState& prev = buf.GetFrame(i - 1).ball;
+                    if (!cur.has_been_touched) {
+                        continue;
+                    }
+                    const bool same_team = (cur.last_touch_team == target_team);
+                    const bool owner_changed =
+                        (!prev.has_been_touched) ||
+                        (prev.last_touch_car_id != cur.last_touch_car_id) ||
+                        (prev.last_touch_team != cur.last_touch_team);
+                    const float dv_sq = (cur.vel - prev.vel).LengthSq();
+                    if (same_team && (owner_changed || dv_sq > 260.0f * 260.0f)) {
+                        anchor_idx = i;
+                    }
+                }
+                start_idx = std::clamp(anchor_idx - kLeadInTicks, earliest, max_start);
             } else {
                 start_idx = max_start;
             }
@@ -111,8 +146,8 @@ void SoccarMode::BeginReplayOrFinish(MatchState& state, const PhysicsWorld& worl
             start_idx = max_start;
         }
 
-        const int32_t window = std::max(1, buffered - start_idx);
-        replay_end_ = buffered;
+        const int32_t window = std::max(1, end_idx - start_idx);
+        replay_end_ = end_idx;
         replay_cursor_ = start_idx;
         state.replay_skip_votes_mask = 0;
         state.phase = MatchPhase::ReplayPlayback;

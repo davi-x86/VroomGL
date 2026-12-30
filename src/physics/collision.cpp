@@ -166,7 +166,7 @@ bool ResolveCarBallCollision(
     StepEvents* events,
     bool record_event,
     Vec3* out_extra_ball_impulse) noexcept {
-    if (car.is_demolished || ball.spiked_by_car_id == static_cast<int8_t>(car.id)) {
+    if (car.is_demolished || ball.is_exploded || ball.spiked_by_car_id == static_cast<int8_t>(car.id)) {
         return false;
     }
 
@@ -492,14 +492,16 @@ void ResolveWorldCollisions(
 
     constexpr int kSolverIterations = 4;
     for (int iter = 0; iter < kSolverIterations; ++iter) {
-        for (uint8_t i = 0; i < count; ++i) {
-            if (ResolveCarBallCollision(cars[i], ball, &events, !recorded_touch[i],
-                                        &deferred_ball_extra_dv)) {
-                recorded_touch[i] = true;
+        if (!ball.is_exploded) {
+            for (uint8_t i = 0; i < count; ++i) {
+                if (ResolveCarBallCollision(cars[i], ball, &events, !recorded_touch[i],
+                                            &deferred_ball_extra_dv)) {
+                    recorded_touch[i] = true;
+                }
             }
-        }
 
-        ResolveBallArenaCollision(ball, arena, &events);
+            ResolveBallArenaCollision(ball, arena, &events);
+        }
 
         for (uint8_t i = 0; i < count; ++i) {
             for (uint8_t j = static_cast<uint8_t>(i + 1); j < count; ++j) {
@@ -513,7 +515,7 @@ void ResolveWorldCollisions(
     }
 
     // Apply deferred RocketSim extra ball-hit impulse after contact solver iterations finish
-    if (deferred_ball_extra_dv.LengthSq() > 0.0f) {
+    if (!ball.is_exploded && deferred_ball_extra_dv.LengthSq() > 0.0f) {
         const float max_spd = ball.is_beach_ball ? kBeachBallMaxSpeed : cfg::BALL_MAX_SPEED;
         ball.vel = (ball.vel + deferred_ball_extra_dv).ClampLength(max_spd);
     }

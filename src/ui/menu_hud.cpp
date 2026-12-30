@@ -174,6 +174,12 @@ Vec3 ModeColor(GameMode m) noexcept {
 const char* CalloutTitle(PlayCalloutType type) noexcept {
     switch (type) {
     case PlayCalloutType::EpicSave:   return "EPIC SAVE!";
+    case PlayCalloutType::Save:       return "SAVE!";
+    case PlayCalloutType::ShotOnGoal: return "SHOT ON GOAL!";
+    case PlayCalloutType::Assist:     return "ASSIST!";
+    case PlayCalloutType::Goal:       return "GOAL!";
+    case PlayCalloutType::ClearBall:  return "CLEAR BALL!";
+    case PlayCalloutType::CenterBall: return "CENTER BALL!";
     case PlayCalloutType::AerialHit:  return "AERIAL HIT!";
     case PlayCalloutType::FirstTouch: return "FIRST TOUCH!";
     case PlayCalloutType::Demolition: return "DEMOLITION!";
@@ -184,8 +190,14 @@ const char* CalloutTitle(PlayCalloutType type) noexcept {
 
 Vec3 CalloutAccentColor(PlayCalloutType type) noexcept {
     switch (type) {
-    case PlayCalloutType::EpicSave:   return {0.22f, 0.88f, 1.00f};
-    case PlayCalloutType::AerialHit:  return {0.42f, 0.82f, 1.00f};
+    case PlayCalloutType::EpicSave:   return {0.22f, 0.94f, 1.00f};
+    case PlayCalloutType::Save:       return {0.34f, 0.78f, 1.00f};
+    case PlayCalloutType::ShotOnGoal: return {1.00f, 0.62f, 0.18f};
+    case PlayCalloutType::Assist:     return {0.28f, 0.96f, 0.64f};
+    case PlayCalloutType::Goal:       return {1.00f, 0.90f, 0.24f};
+    case PlayCalloutType::ClearBall:  return {0.56f, 0.88f, 1.00f};
+    case PlayCalloutType::CenterBall: return {1.00f, 0.82f, 0.34f};
+    case PlayCalloutType::AerialHit:  return {0.58f, 0.78f, 1.00f};
     case PlayCalloutType::FirstTouch: return {1.00f, 0.84f, 0.26f};
     case PlayCalloutType::Demolition: return {1.00f, 0.42f, 0.16f};
     case PlayCalloutType::None:       return {0.80f, 0.86f, 0.94f};
@@ -5736,9 +5748,9 @@ bool MenuHud::DrawHud(BitmapFont& font,
     if (!is_replay && match.num_active_callouts > 0) {
         const uint8_t n_callouts = std::min<uint8_t>(
             match.num_active_callouts, static_cast<uint8_t>(match.active_callouts.size()));
-        const float card_w = 262.0f;
-        const float card_h = 54.0f;
-        const float card_gap = 8.0f;
+        const float card_w = 268.0f;
+        const float card_h = (n_callouts >= 4) ? 46.0f : 54.0f;
+        const float card_gap = (n_callouts >= 4) ? 6.0f : 8.0f;
         const float card_x = w - card_w - 16.0f;
         float cur_cy = (cfg.mode == GameMode::Heatseeker) ? 58.0f : 74.0f;
 
@@ -5762,11 +5774,14 @@ bool MenuHud::DrawHud(BitmapFont& font,
                                    {tr, tg, tb, 0.96f * fade}, {tr * 0.7f, tg * 0.7f, tb * 0.7f, 0.96f * fade},
                                    {0.0f, 0.0f, 0.0f, 0.0f}, 0.0f, 0.0f);
 
-            ProceduralArt::DrawCalloutMedal(font, ce.type, card_x + 28.0f, cur_cy + card_h * 0.5f, 38.0f, fade);
+            const float medal_sz = (n_callouts >= 4) ? 32.0f : 38.0f;
+            ProceduralArt::DrawCalloutMedal(font, ce.type, card_x + 26.0f, cur_cy + card_h * 0.5f, medal_sz, fade);
 
-            font.DrawText(card_x + 56.0f, cur_cy + 11.0f, 1.52f, CalloutTitle(ce.type),
+            const float title_sc = (n_callouts >= 4) ? 1.36f : 1.52f;
+            const float name_sc  = (n_callouts >= 4) ? 1.04f : 1.15f;
+            font.DrawText(card_x + 52.0f, cur_cy + ((n_callouts >= 4) ? 8.0f : 11.0f), title_sc, CalloutTitle(ce.type),
                           acc.x, acc.y, acc.z, fade);
-            font.DrawText(card_x + 56.0f, cur_cy + 32.0f, 1.15f,
+            font.DrawText(card_x + 52.0f, cur_cy + ((n_callouts >= 4) ? 27.0f : 32.0f), name_sc,
                           CarDisplayName(match, static_cast<int8_t>(ce.car_id)),
                           tr * 0.8f + 0.2f, tg * 0.8f + 0.2f, tb * 0.8f + 0.2f, 0.96f * fade);
 
@@ -6154,7 +6169,7 @@ bool MenuHud::DrawHud(BitmapFont& font,
             font.DrawTextCentered(skip_rect.x + skip_rect.w * 0.5f, skip_rect.y + 29.0f, 1.05f,
                                   "SPACE / ENTER / A / CLICK", 0.78f, 0.90f, 1.0f, 0.95f);
         }
-    } else if (match.phase == MatchPhase::MatchOver) {
+    } else if (match.phase == MatchPhase::MatchOver && !IsMenuOpen()) {
         const bool is_tie = (match.blue_score == match.orange_score);
         const bool blue_won = (match.blue_score > match.orange_score);
         const float mr = is_tie ? 0.96f : (blue_won ? 0.00f : 1.00f);

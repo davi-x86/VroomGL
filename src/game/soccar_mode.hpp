@@ -17,7 +17,7 @@ class SoccarMode {
 public:
     static constexpr float kKickoffCountdownSec = 3.0f;
     static constexpr float kGoalCelebrationSec = 2.0f;
-    static constexpr int32_t kReplayWindowMaxFrames = 5 * cfg::TICK_RATE; // 600 frames (5.0s)
+    static constexpr int32_t kReplayWindowMaxFrames = cfg::REPLAY_BUFFER_FRAMES; // full 8.0s ring buffer (960 frames)
 
     void Reset(const MatchConfig& cfg, MatchState& state) noexcept;
 

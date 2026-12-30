@@ -155,6 +155,7 @@ void SetupKickoff(PhysicsWorld& world, uint8_t team_size, uint32_t kickoff_index
     ball.is_frozen = false;
     ball.frozen_timer = 0.0f;
     ball.spiked_by_car_id = -1;
+    ball.is_exploded = false;
 
     world.PlaceBall(Vec3{0.0f, 0.0f, EffectiveBallRadius(ball)}, Vec3::Zero(), Vec3::Zero());
     world.SetBallExternalAccel(Vec3::Zero());

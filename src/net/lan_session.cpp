@@ -801,7 +801,9 @@ void LanSession::BroadcastSnapshot(const PhysicsSnapshot& snap,
     ws.ball_orient[0] = snap.ball.orient.w; ws.ball_orient[1] = snap.ball.orient.x;
     ws.ball_orient[2] = snap.ball.orient.y; ws.ball_orient[3] = snap.ball.orient.z;
     ws.ball_ang_vel[0] = snap.ball.ang_vel.x; ws.ball_ang_vel[1] = snap.ball.ang_vel.y; ws.ball_ang_vel[2] = snap.ball.ang_vel.z;
-    ws.ball_last_team = static_cast<uint8_t>(snap.ball.last_touch_team);
+    ws.ball_last_team = static_cast<uint8_t>(
+        (static_cast<uint8_t>(snap.ball.last_touch_team) & 1u) |
+        (snap.ball.is_exploded ? 2u : 0u));
     ws.ball_last_car = snap.ball.last_touch_car_id;
     ws.boost_pad_mask = snap.boost_pad_active_mask;
 
@@ -980,6 +982,7 @@ void LanSession::UpdateClient(float dt, const CarLoadout& local_loadout) noexcep
             ns.ball.orient = Quat{ws.ball_orient[0], ws.ball_orient[1], ws.ball_orient[2], ws.ball_orient[3]}.Normalized();
             ns.ball.ang_vel = {ws.ball_ang_vel[0], ws.ball_ang_vel[1], ws.ball_ang_vel[2]};
             ns.ball.last_touch_team = static_cast<Team>(ws.ball_last_team & 1u);
+            ns.ball.is_exploded = ((ws.ball_last_team & 2u) != 0u);
             ns.ball.last_touch_car_id = ws.ball_last_car;
             ns.boost_pad_active_mask = ws.boost_pad_mask;
             ns.num_cars = std::min<uint8_t>(ws.num_cars, cfg::MAX_CARS);

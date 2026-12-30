@@ -11,6 +11,15 @@ void MatchStatsTracker::Reset() noexcept {
     shot_cd_.fill(0.0f);
     save_cd_.fill(0.0f);
     aerial_cd_.fill(0.0f);
+    clear_cd_.fill(0.0f);
+    center_cd_.fill(0.0f);
+    team_shot_cd_.fill(0.0f);
+    team_save_cd_.fill(0.0f);
+
+    last_team_touch_car_ = {-1, -1};
+    last_team_touch_age_ = {999.0f, 999.0f};
+    prev_team_touch_car_ = {-1, -1};
+    prev_team_touch_age_ = {999.0f, 999.0f};
 
     pre_step_ball_pos_ = Vec3{};
     pre_step_ball_vel_ = Vec3{};
@@ -30,6 +39,15 @@ void MatchStatsTracker::OnKickoffReset() noexcept {
     shot_cd_.fill(0.0f);
     save_cd_.fill(0.0f);
     aerial_cd_.fill(0.0f);
+    clear_cd_.fill(0.0f);
+    center_cd_.fill(0.0f);
+    team_shot_cd_.fill(0.0f);
+    team_save_cd_.fill(0.0f);
+
+    last_team_touch_car_ = {-1, -1};
+    last_team_touch_age_ = {999.0f, 999.0f};
+    prev_team_touch_car_ = {-1, -1};
+    prev_team_touch_age_ = {999.0f, 999.0f};
 
     pre_step_has_touch_ = false;
     has_prev_post_ = false;
@@ -113,6 +131,14 @@ void MatchStatsTracker::PostStep(
         shot_cd_[i] = std::max(0.0f, shot_cd_[i] - dt);
         save_cd_[i] = std::max(0.0f, save_cd_[i] - dt);
         aerial_cd_[i] = std::max(0.0f, aerial_cd_[i] - dt);
+        clear_cd_[i] = std::max(0.0f, clear_cd_[i] - dt);
+        center_cd_[i] = std::max(0.0f, center_cd_[i] - dt);
+    }
+    for (size_t tm = 0; tm < 2; ++tm) {
+        last_team_touch_age_[tm] = std::min(999.0f, last_team_touch_age_[tm] + dt);
+        prev_team_touch_age_[tm] = std::min(999.0f, prev_team_touch_age_[tm] + dt);
+        team_shot_cd_[tm] = std::max(0.0f, team_shot_cd_[tm] - dt);
+        team_save_cd_[tm] = std::max(0.0f, team_save_cd_[tm] - dt);
     }
     time_since_touch_ += dt;
 
@@ -143,61 +169,110 @@ void MatchStatsTracker::PostStep(
         }
         CarState& car = world.MutableCar(touch.car_id);
 
-        // 3. Chutes (shots)
-        if (shot_cd_[touch.car_id] <= 0.0f) {
-            const float target_y =
-                (car.team == Team::Blue) ? cfg::ARENA_EXTENT_Y : -cfg::ARENA_EXTENT_Y;
-            const float dir_y = (car.team == Team::Blue) ? 1.0f : -1.0f;
-            if (ball.vel.y * dir_y > 350.0f) {
+        // Track per-team recent distinct touchers for Assist credit
+        {
+            const size_t tm_idx = static_cast<size_t>(car.team);
+            const int8_t cid = static_cast<int8_t>(touch.car_id);
+            if (last_team_touch_car_[tm_idx] == cid) {
+                last_team_touch_age_[tm_idx] = 0.0f;
+            } else {
+                prev_team_touch_car_[tm_idx] = last_team_touch_car_[tm_idx];
+                prev_team_touch_age_[tm_idx] = last_team_touch_age_[tm_idx];
+                last_team_touch_car_[tm_idx] = cid;
+                last_team_touch_age_[tm_idx] = 0.0f;
+            }
+        }
+
+        // 3. Chutes (shots) & SHOT ON GOAL!
+        //    Authentic RL-style gating: fast on-target strike, not slow roof-dribble taps
+        bool scored_shot_this_touch = false;
+        const size_t team_idx = static_cast<size_t>(car.team);
+        const float target_y =
+            (car.team == Team::Blue) ? cfg::ARENA_EXTENT_Y : -cfg::ARENA_EXTENT_Y;
+        const float dir_y = (car.team == Team::Blue) ? 1.0f : -1.0f;
+        if (shot_cd_[touch.car_id] <= 0.0f && team_shot_cd_[team_idx] <= 0.0f) {
+            const float post_vy_toward = ball.vel.y * dir_y;
+            const float pre_vy_toward = pre_step_ball_vel_.y * dir_y;
+            // Require meaningful pace toward goal + actual strike/redirection (prevents dribble spam)
+            const bool was_already_on_target = [&]() noexcept {
+                if (pre_vy_toward <= 750.0f) return false;
+                const float pt = (target_y - pre_step_ball_pos_.y) / pre_step_ball_vel_.y;
+                if (pt <= 0.0f || pt > 2.6f) return false;
+                const float px = pre_step_ball_pos_.x + pre_step_ball_vel_.x * pt;
+                const float pz = std::max(
+                    cfg::BALL_RADIUS,
+                    pre_step_ball_pos_.z + pre_step_ball_vel_.z * pt + 0.5f * cfg::GRAVITY_Z * pt * pt);
+                return (std::fabs(px) <= cfg::GOAL_HALF_WIDTH + 90.0f &&
+                        pz <= cfg::GOAL_HEIGHT + 70.0f);
+            }();
+            const bool meaningful_strike =
+                !was_already_on_target ||
+                (post_vy_toward - pre_vy_toward >= 320.0f) ||
+                (pre_step_has_touch_ && pre_step_touch_team_ != car.team);
+
+            if (post_vy_toward >= 850.0f && meaningful_strike) {
                 const float t_hit = (target_y - ball.pos.y) / ball.vel.y;
-                if (t_hit > 0.0f && t_hit <= 3.0f) {
+                if (t_hit > 0.0f && t_hit <= 2.6f) {
                     const float x_hit = ball.pos.x + ball.vel.x * t_hit;
                     const float z_hit = std::max(
                         cfg::BALL_RADIUS,
                         ball.pos.z + ball.vel.z * t_hit + 0.5f * cfg::GRAVITY_Z * t_hit * t_hit);
-                    if (std::fabs(x_hit) <= cfg::GOAL_HALF_WIDTH + 180.0f &&
-                        z_hit <= cfg::GOAL_HEIGHT + 160.0f) {
+                    if (std::fabs(x_hit) <= cfg::GOAL_HALF_WIDTH + 60.0f &&
+                        z_hit <= cfg::GOAL_HEIGHT + 45.0f) {
                         ++car.shots;
-                        shot_cd_[touch.car_id] = 1.5f;
+                        shot_cd_[touch.car_id] = 4.0f;
+                        team_shot_cd_[team_idx] = 3.0f;
+                        scored_shot_this_touch = true;
+                        if (is_match_mode && !ev.goal_scored) {
+                            PushCallout(
+                                state,
+                                ev,
+                                PlayCalloutType::ShotOnGoal,
+                                touch.car_id,
+                                car.team,
+                                2.2f,
+                                state.tick_count);
+                        }
                     }
                 }
             }
         }
 
-        // 4. Defesas (saves) & EPIC SAVE!
+        // 4. Defesas (SAVE! & EPIC SAVE!)
+        bool saved_this_touch = false;
+        const float own_y =
+            (car.team == Team::Blue) ? -cfg::ARENA_EXTENT_Y : cfg::ARENA_EXTENT_Y;
+        const float defend_dir_y = (car.team == Team::Blue) ? -1.0f : 1.0f;
         const bool opponent_scored_this_step =
             (ev.goal_scored && ev.scoring_team != car.team);
-        if (save_cd_[touch.car_id] <= 0.0f && !opponent_scored_this_step) {
-            const float own_y =
-                (car.team == Team::Blue) ? -cfg::ARENA_EXTENT_Y : cfg::ARENA_EXTENT_Y;
-            const float defend_dir_y = (car.team == Team::Blue) ? -1.0f : 1.0f;
-
+        if (save_cd_[touch.car_id] <= 0.0f && team_save_cd_[team_idx] <= 0.0f &&
+            !opponent_scored_this_step) {
             const bool self_save =
                 pre_step_has_touch_ &&
                 (pre_step_touch_team_ == car.team) &&
-                (time_since_touch_ < 0.35f);
+                (time_since_touch_ < 2.5f);
 
-            if (!self_save && pre_step_ball_vel_.y * defend_dir_y > 250.0f) {
+            if (!self_save && pre_step_ball_vel_.y * defend_dir_y >= 600.0f) {
                 const float t_in = (own_y - pre_step_ball_pos_.y) / pre_step_ball_vel_.y;
-                if (t_in > 0.0f && t_in <= 2.2f) {
+                if (t_in > 0.0f && t_in <= 1.85f) {
                     const float x_in = pre_step_ball_pos_.x + pre_step_ball_vel_.x * t_in;
                     const float z_in = std::max(
                         cfg::BALL_RADIUS,
                         pre_step_ball_pos_.z + pre_step_ball_vel_.z * t_in +
                             0.5f * cfg::GRAVITY_Z * t_in * t_in);
 
-                    if (std::fabs(x_in) <= cfg::GOAL_HALF_WIDTH + 140.0f &&
-                        z_in <= cfg::GOAL_HEIGHT + 140.0f) {
+                    if (std::fabs(x_in) <= cfg::GOAL_HALF_WIDTH + 70.0f &&
+                        z_in <= cfg::GOAL_HEIGHT + 60.0f) {
                         bool deflected =
                             (ball.vel.y * defend_dir_y <
-                             pre_step_ball_vel_.y * defend_dir_y - 200.0f) ||
+                             pre_step_ball_vel_.y * defend_dir_y - 300.0f) ||
                             (ball.vel.y * (-defend_dir_y) > 0.0f);
 
                         if (!deflected && ball.vel.y * defend_dir_y > 1e-3f) {
                             const float t_post = (own_y - ball.pos.y) / ball.vel.y;
                             if (t_post > 0.0f) {
                                 const float x_post = ball.pos.x + ball.vel.x * t_post;
-                                if (std::fabs(x_post) > cfg::GOAL_HALF_WIDTH + 160.0f) {
+                                if (std::fabs(x_post) > cfg::GOAL_HALF_WIDTH + 120.0f) {
                                     deflected = true;
                                 }
                             }
@@ -205,21 +280,64 @@ void MatchStatsTracker::PostStep(
 
                         if (deflected) {
                             ++car.saves;
-                            save_cd_[touch.car_id] = 2.0f;
+                            save_cd_[touch.car_id] = 3.5f;
+                            team_save_cd_[team_idx] = 2.5f;
+                            saved_this_touch = true;
 
-                            if (std::fabs(pre_step_ball_pos_.y - own_y) <= 1350.0f ||
-                                t_in <= 0.65f) {
-                                PushCallout(
-                                    state,
-                                    ev,
-                                    PlayCalloutType::EpicSave,
-                                    touch.car_id,
-                                    car.team,
-                                    2.8f,
-                                    state.tick_count);
-                            }
+                            const bool is_epic =
+                                (std::fabs(pre_step_ball_pos_.y - own_y) <= 950.0f ||
+                                 t_in <= 0.55f);
+                            PushCallout(
+                                state,
+                                ev,
+                                is_epic ? PlayCalloutType::EpicSave : PlayCalloutType::Save,
+                                touch.car_id,
+                                car.team,
+                                is_epic ? 2.6f : 2.3f,
+                                state.tick_count);
                         }
                     }
+                }
+            }
+        }
+
+        // 4b. CLEAR BALL! (forceful clear from deep defensive box, 8s cooldown)
+        if (is_match_mode && !saved_this_touch && clear_cd_[touch.car_id] <= 0.0f &&
+            !opponent_scored_this_step) {
+            if (std::fabs(pre_step_ball_pos_.y - own_y) <= 1650.0f &&
+                ball.vel.y * (-defend_dir_y) >= 1350.0f &&
+                pre_step_ball_vel_.y * (-defend_dir_y) < 350.0f) {
+                PushCallout(
+                    state,
+                    ev,
+                    PlayCalloutType::ClearBall,
+                    touch.car_id,
+                    car.team,
+                    2.1f,
+                    state.tick_count);
+                clear_cd_[touch.car_id] = 8.0f;
+            }
+        }
+
+        // 4c. CENTER BALL! (team modes 2v2/3v3 only: true cross from corner/wing into goal box, 8s cooldown)
+        if (is_match_mode && cfg.team_size >= 2u && !scored_shot_this_touch &&
+            center_cd_[touch.car_id] <= 0.0f && !ev.goal_scored) {
+            if (std::fabs(pre_step_ball_pos_.x) >= 1900.0f &&
+                pre_step_ball_pos_.y * dir_y >= 3100.0f &&
+                ball.vel.x * (-pre_step_ball_pos_.x) > 450.0f &&
+                ball.vel.Length() >= 750.0f) {
+                const float x_proj = ball.pos.x + ball.vel.x * 0.75f;
+                const float y_proj = ball.pos.y + ball.vel.y * 0.75f;
+                if (std::fabs(x_proj) <= 1050.0f && y_proj * dir_y >= 3500.0f) {
+                    PushCallout(
+                        state,
+                        ev,
+                        PlayCalloutType::CenterBall,
+                        touch.car_id,
+                        car.team,
+                        2.1f,
+                        state.tick_count);
+                    center_cd_[touch.car_id] = 8.0f;
                 }
             }
         }
@@ -228,17 +346,17 @@ void MatchStatsTracker::PostStep(
         if (aerial_cd_[touch.car_id] <= 0.0f) {
             if (!car.on_ground &&
                 car.wheels_on_ground == 0 &&
-                car.pos.z >= 320.0f &&
-                ball.pos.z >= 300.0f) {
+                car.pos.z >= 360.0f &&
+                ball.pos.z >= 340.0f) {
                 PushCallout(
                     state,
                     ev,
                     PlayCalloutType::AerialHit,
                     touch.car_id,
                     car.team,
-                    2.6f,
+                    2.4f,
                     state.tick_count);
-                aerial_cd_[touch.car_id] = 2.0f;
+                aerial_cd_[touch.car_id] = 3.5f;
             }
         }
     }
@@ -255,6 +373,42 @@ void MatchStatsTracker::PostStep(
             demo.attacker_id,
             attacker_team,
             2.8f,
+            state.tick_count);
+    }
+
+    // 6b. GOAL! & ASSIST! (in match modes when a goal is scored cleanly by the scoring team)
+    if (is_match_mode && ev.goal_scored && !state.last_goal_was_own_goal &&
+        state.last_scorer_car_id >= 0 && state.last_scorer_car_id < static_cast<int8_t>(num_cars)) {
+        const size_t tm_idx = static_cast<size_t>(ev.scoring_team);
+        const int8_t scorer_id = state.last_scorer_car_id;
+        int8_t assister_id = -1;
+        if (last_team_touch_car_[tm_idx] == scorer_id &&
+            prev_team_touch_car_[tm_idx] >= 0 &&
+            prev_team_touch_car_[tm_idx] != scorer_id &&
+            prev_team_touch_age_[tm_idx] <= 6.0f) {
+            assister_id = prev_team_touch_car_[tm_idx];
+        } else if (last_team_touch_car_[tm_idx] >= 0 &&
+                   last_team_touch_car_[tm_idx] != scorer_id &&
+                   last_team_touch_age_[tm_idx] <= 6.0f) {
+            assister_id = last_team_touch_car_[tm_idx];
+        }
+        if (assister_id >= 0 && assister_id < static_cast<int8_t>(num_cars)) {
+            PushCallout(
+                state,
+                ev,
+                PlayCalloutType::Assist,
+                static_cast<uint8_t>(assister_id),
+                ev.scoring_team,
+                3.2f,
+                state.tick_count);
+        }
+        PushCallout(
+            state,
+            ev,
+            PlayCalloutType::Goal,
+            static_cast<uint8_t>(scorer_id),
+            ev.scoring_team,
+            3.2f,
             state.tick_count);
     }
 

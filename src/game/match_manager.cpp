@@ -657,6 +657,13 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
                 if (!fp.disable_goal_reset) {
                     state_.phase = MatchPhase::GoalScored;
                     freeplay_goal_reset_timer_ = 1.65f;
+                    BallState& b = world_.MutableBall();
+                    b.is_exploded = true;
+                    b.vel = Vec3::Zero();
+                    b.ang_vel = Vec3::Zero();
+                    b.is_frozen = false;
+                    b.frozen_timer = 0.0f;
+                    b.spiked_by_car_id = -1;
                 }
             }
             if (human_controlled_) {
@@ -791,6 +798,15 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
     }
 
     const SoccarStepResult res = soccar_.Update(config_, state_, world_, cfg::DT);
+    if (state_.phase == MatchPhase::GoalScored && !world_.GetBall().is_exploded) {
+        BallState& b = world_.MutableBall();
+        b.is_exploded = true;
+        b.vel = Vec3::Zero();
+        b.ang_vel = Vec3::Zero();
+        b.is_frozen = false;
+        b.frozen_timer = 0.0f;
+        b.spiked_by_car_id = -1;
+    }
     if (state_.phase == MatchPhase::MatchOver) {
         player_recorder_.FlushToDisk();
     }
