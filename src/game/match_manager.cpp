@@ -162,6 +162,8 @@ void MatchManager::StartMatch(const MatchConfig& cfg) {
     }
     if (config_.bot_difficulty == BotDifficulty::Neural) {
         (void)BotController::LoadNeuralPolicy();
+    } else if (config_.bot_difficulty == BotDifficulty::NeuralPro) {
+        (void)BotController::LoadNeuralProPolicy();
     }
     predictor_.Invalidate();
     predictor_.Update(world_, state_.heatseeker);
@@ -552,6 +554,8 @@ void MatchManager::SetCarDifficulty(uint8_t car_index, BotDifficulty diff) noexc
         car_difficulties_[car_index] = diff;
         if (diff == BotDifficulty::Neural) {
             (void)BotController::EnsureNeuralPolicyLoaded();
+        } else if (diff == BotDifficulty::NeuralPro) {
+            (void)BotController::EnsureNeuralProPolicyLoaded();
         }
     }
 }
@@ -579,6 +583,8 @@ void MatchManager::HandleKickoffReset() noexcept {
     }
     if (config_.bot_difficulty == BotDifficulty::Neural) {
         (void)BotController::LoadNeuralPolicy();
+    } else if (config_.bot_difficulty == BotDifficulty::NeuralPro) {
+        (void)BotController::LoadNeuralProPolicy();
     }
     predictor_.Invalidate();
 }

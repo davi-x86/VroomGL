@@ -36,6 +36,7 @@ jobs:
           cp build-linux/rocketleague_clone dist/vroomGL-linux-x64/vroomGL
           cp -r assets dist/vroomGL-linux-x64/
           cp artifacts/rl_policy.bin dist/vroomGL-linux-x64/artifacts/
+          cp artifacts/rl_policy_v5_best.bin dist/vroomGL-linux-x64/artifacts/
           tar -czf vroomGL-linux-x64.tar.gz -C dist vroomGL-linux-x64
 
       - uses: actions/upload-artifact@v4
@@ -78,6 +79,7 @@ jobs:
           cp deps/SDL2-2.30.11/x86_64-w64-mingw32/bin/SDL2.dll dist/vroomGL-win64/
           cp -r assets dist/vroomGL-win64/
           cp artifacts/rl_policy.bin dist/vroomGL-win64/artifacts/
+          cp artifacts/rl_policy_v5_best.bin dist/vroomGL-win64/artifacts/
           (cd dist && zip -r ../vroomGL-win64.zip vroomGL-win64)
 
       - uses: actions/upload-artifact@v4
@@ -123,6 +125,7 @@ jobs:
           cp -r assets/fonts android/app/src/main/assets/fonts
           cp -r assets/models android/app/src/main/assets/models
           cp artifacts/rl_policy.bin android/app/src/main/assets/artifacts/rl_policy.bin
+          cp artifacts/rl_policy_v5_best.bin android/app/src/main/assets/artifacts/rl_policy_v5_best.bin
           cd android
           /tmp/gradle/gradle-8.5/bin/gradle assembleDebug --no-daemon
           cp app/build/outputs/apk/debug/app-debug.apk ../vroomGL-android-universal.apk

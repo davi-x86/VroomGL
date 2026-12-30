@@ -28,6 +28,16 @@ namespace {
     return s_attempted;
 }
 
+[[nodiscard]] nn::NNPolicy& SharedNeuralProPolicyStorage() noexcept {
+    static nn::NNPolicy s_pro_policy;
+    return s_pro_policy;
+}
+
+[[nodiscard]] bool& NeuralProLoadAttemptedFlag() noexcept {
+    static bool s_pro_attempted = false;
+    return s_pro_attempted;
+}
+
 [[nodiscard]] inline float ClampUnit(float v) noexcept {
     if (!std::isfinite(v)) return 0.0f;
     return std::clamp(v, -1.0f, 1.0f);
@@ -148,6 +158,26 @@ bool BotController::LoadNeuralPolicy(const char* path) noexcept {
     return false;
 }
 
+bool BotController::LoadNeuralProPolicy(const char* path) noexcept {
+    NeuralProLoadAttemptedFlag() = true;
+    nn::NNPolicy& policy = SharedNeuralProPolicyStorage();
+    if (path != nullptr && path[0] != '\0') {
+        return policy.LoadFromFile(path);
+    }
+    static constexpr std::array<const char*, 3> kProPaths = {{
+        "artifacts/rl_policy_v5_best.bin",
+        "../artifacts/rl_policy_v5_best.bin",
+        "../../artifacts/rl_policy_v5_best.bin"
+    }};
+    for (const char* candidate : kProPaths) {
+        if (policy.LoadFromFile(candidate)) {
+            return true;
+        }
+    }
+    policy.Clear();
+    return false;
+}
+
 bool BotController::EnsureNeuralPolicyLoaded() noexcept {
     const nn::NNPolicy& policy = SharedNeuralPolicyStorage();
     if (policy.IsLoaded()) {
@@ -159,13 +189,30 @@ bool BotController::EnsureNeuralPolicyLoaded() noexcept {
     return false;
 }
 
+bool BotController::EnsureNeuralProPolicyLoaded() noexcept {
+    const nn::NNPolicy& policy = SharedNeuralProPolicyStorage();
+    if (policy.IsLoaded()) {
+        return true;
+    }
+    if (!NeuralProLoadAttemptedFlag()) {
+        return LoadNeuralProPolicy(nullptr);
+    }
+    return false;
+}
+
 void BotController::ClearNeuralPolicy() noexcept {
     SharedNeuralPolicyStorage().Clear();
     NeuralLoadAttemptedFlag() = false;
+    SharedNeuralProPolicyStorage().Clear();
+    NeuralProLoadAttemptedFlag() = false;
 }
 
 bool BotController::IsNeuralPolicyLoaded() noexcept {
     return SharedNeuralPolicyStorage().IsLoaded();
+}
+
+bool BotController::IsNeuralProPolicyLoaded() noexcept {
+    return SharedNeuralProPolicyStorage().IsLoaded();
 }
 
 void BotController::BuildNeuralObservation(
@@ -243,9 +290,11 @@ CarInput BotController::ComputeInput(
         return out;
     }
 
-    // Zero-allocation neural policy evaluation (falls back cleanly to SSL if unloaded)
-    if (difficulty == BotDifficulty::Neural) {
-        const nn::NNPolicy& policy = SharedNeuralPolicyStorage();
+    // Zero-allocation neural policy evaluation (Neural SSL = V6, Neural Pro = V5; falls back to SSL if unloaded)
+    if (difficulty == BotDifficulty::Neural || difficulty == BotDifficulty::NeuralPro) {
+        const nn::NNPolicy& policy = (difficulty == BotDifficulty::NeuralPro && SharedNeuralProPolicyStorage().IsLoaded())
+                                         ? SharedNeuralProPolicyStorage()
+                                         : SharedNeuralPolicyStorage();
         if (policy.IsLoaded()) {
             bool ok = false;
             if (policy.IsV2() || policy.IsV3() || policy.IsV4()) {

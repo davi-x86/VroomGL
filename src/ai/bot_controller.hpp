@@ -28,12 +28,15 @@ public:
     // "artifacts/rl_policy.bin" / "../artifacts/rl_policy.bin" when path == nullptr).
     // Call outside the 120 Hz hot loop (e.g., MatchManager::StartMatch).
     static bool LoadNeuralPolicy(const char* path = nullptr) noexcept;
+    static bool LoadNeuralProPolicy(const char* path = nullptr) noexcept;
 
     // Ensures default neural policy loading has been attempted once.
     static bool EnsureNeuralPolicyLoaded() noexcept;
+    static bool EnsureNeuralProPolicyLoaded() noexcept;
 
     static void ClearNeuralPolicy() noexcept;
     [[nodiscard]] static bool IsNeuralPolicyLoaded() noexcept;
+    [[nodiscard]] static bool IsNeuralProPolicyLoaded() noexcept;
 
     // Exact 52-float canonical symmetric observation builder matching src/bridge/rl_physics_c.cpp.
     static void BuildNeuralObservation(

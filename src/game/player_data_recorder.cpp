@@ -104,7 +104,8 @@ void PlayerDataRecorder::RecordMatchTick(
     const bool stride_hit = ((tick_count % kDefaultTickStride) == 0u);
     const uint64_t pads_mask = BuildBoostPadsMask(world);
     const BallState& ball = world.GetBall();
-    const bool neural_loaded = BotController::IsNeuralPolicyLoaded();
+    const bool neural_ssl_loaded = BotController::IsNeuralPolicyLoaded();
+    const bool neural_pro_loaded = BotController::IsNeuralProPolicyLoaded();
     const bool in_kickoff_window = (tick_count - segment_start_tick_) < 360u;
 
     for (uint8_t i = 0; i < num_cars; ++i) {
@@ -186,7 +187,10 @@ void PlayerDataRecorder::RecordMatchTick(
         if (pending_demo_attacker_[i]) flags2 |= 0x0040u;
         if (in_kickoff_window) flags2 |= 0x0100u;
         if (pending_backboard_hit_) flags2 |= 0x0200u;
-        if (!is_human && difficulties[i] == BotDifficulty::Neural && neural_loaded) flags2 |= 0x0400u;
+        const bool is_neural_tier =
+            (difficulties[i] == BotDifficulty::Neural && neural_ssl_loaded) ||
+            (difficulties[i] == BotDifficulty::NeuralPro && neural_pro_loaded);
+        if (!is_human && is_neural_tier) flags2 |= 0x0400u;
         s.flags2 = flags2;
 
         s.touch_impulse = SafeFloat(pending_impulse_[i]);
