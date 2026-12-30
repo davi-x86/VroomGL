@@ -58,7 +58,8 @@ const char* MenuHud::DifficultyName(BotDifficulty d) noexcept {
     case BotDifficulty::Champion: return "CHAMPION";
     case BotDifficulty::GrandChampion: return "GRAND CHAMP";
     case BotDifficulty::SSL: return "SSL";
-    case BotDifficulty::Neural: return "NEURAL (PPO)";
+    case BotDifficulty::NeuralPro: return "NEURAL PRO";
+    case BotDifficulty::Neural: return "NEURAL SSL";
     }
     return "GOLD";
 }
@@ -154,7 +155,8 @@ Vec3 DifficultyColor(BotDifficulty d) noexcept {
     case BotDifficulty::Champion:      return {0.78f, 0.36f, 1.00f};
     case BotDifficulty::GrandChampion: return {1.00f, 0.28f, 0.32f};
     case BotDifficulty::SSL:           return {1.00f, 0.96f, 0.78f};
-    case BotDifficulty::Neural:        return {0.10f, 0.98f, 0.88f};
+    case BotDifficulty::NeuralPro:     return {0.10f, 0.98f, 0.88f};
+    case BotDifficulty::Neural:        return {0.96f, 0.42f, 1.00f};
     }
     return {1.00f, 0.82f, 0.24f};
 }
@@ -2436,7 +2438,7 @@ MenuAction MenuHud::HandleLocalPartyMenu(BitmapFont& font, int win_w, int win_h,
             const int d = draw_sel(6, "BOTS", DifficultyName(settings.last_difficulty),
                                    DifficultyColor(settings.last_difficulty));
             if (d != 0) {
-                constexpr int kNumDiff = 9;
+                constexpr int kNumDiff = 10;
                 settings.last_difficulty = static_cast<BotDifficulty>((static_cast<int>(settings.last_difficulty) + kNumDiff + d) % kNumDiff);
                 PlayUiSfx(UiSound::Toggle);
                 action = MenuAction::SettingsChanged;
@@ -2746,7 +2748,7 @@ MenuAction MenuHud::HandleArcadeHubMenu(BitmapFont& font, int win_w, int win_h,
         const int d = draw_opt(3, "DIFFICULTY", DifficultyName(settings.last_difficulty),
                                DifficultyColor(settings.last_difficulty));
         if (d != 0) {
-            constexpr int kNumDiff = 9;
+            constexpr int kNumDiff = 10;
             settings.last_difficulty = static_cast<BotDifficulty>((static_cast<int>(settings.last_difficulty) + kNumDiff + d) % kNumDiff);
             PlayUiSfx(UiSound::Toggle);
             action = MenuAction::SettingsChanged;
@@ -2963,7 +2965,7 @@ MenuAction MenuHud::HandleSeasonHubMenu(BitmapFont& font, int win_w, int win_h,
             const int d = draw_row(2, "DIFFICULTY", DifficultyName(settings.last_difficulty),
                                    DifficultyColor(settings.last_difficulty));
             if (d != 0) {
-                constexpr int kNumDiff = 9;
+                constexpr int kNumDiff = 10;
                 settings.last_difficulty = static_cast<BotDifficulty>((static_cast<int>(settings.last_difficulty) + kNumDiff + d) % kNumDiff);
                 PlayUiSfx(UiSound::Toggle);
             }
@@ -3422,7 +3424,7 @@ MenuAction MenuHud::HandlePlaySetupMenu(BitmapFont& font, int win_w, int win_h,
                                     DifficultyName(settings.last_difficulty),
                                     DifficultyColor(settings.last_difficulty));
         if (d != 0) {
-            constexpr int kNumDifficulties = 9;
+            constexpr int kNumDifficulties = 10;
             int next = (static_cast<int>(settings.last_difficulty) + kNumDifficulties + d) % kNumDifficulties;
             settings.last_difficulty = static_cast<BotDifficulty>(next);
             PlayUiSfx(UiSound::Toggle);
@@ -6794,7 +6796,7 @@ MenuAction MenuHud::HandleLanLobbyMenu(BitmapFont& font, int win_w, int win_h,
         {
             const int d = draw_sel(3, "BOTS", DifficultyName(settings.last_difficulty), {1.00f, 0.78f, 0.24f});
             if (d != 0) {
-                constexpr int kNumDiff = 9;
+                constexpr int kNumDiff = 10;
                 int nd = (static_cast<int>(settings.last_difficulty) + d + kNumDiff) % kNumDiff;
                 settings.last_difficulty = static_cast<BotDifficulty>(nd);
                 PlayUiSfx(UiSound::Toggle);

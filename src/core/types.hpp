@@ -220,7 +220,8 @@ enum class BotDifficulty : uint8_t {
     Champion = 5,
     GrandChampion = 6,
     SSL = 7,
-    Neural = 8
+    NeuralPro = 8,
+    Neural = 9
 };
 
 enum class RumbleItem : uint8_t {
