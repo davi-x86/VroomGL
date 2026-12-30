@@ -174,6 +174,12 @@ Vec3 ModeColor(GameMode m) noexcept {
 const char* CalloutTitle(PlayCalloutType type) noexcept {
     switch (type) {
     case PlayCalloutType::EpicSave:   return "EPIC SAVE!";
+    case PlayCalloutType::Save:       return "SAVE!";
+    case PlayCalloutType::ShotOnGoal: return "SHOT ON GOAL!";
+    case PlayCalloutType::Assist:     return "ASSIST!";
+    case PlayCalloutType::Goal:       return "GOAL!";
+    case PlayCalloutType::ClearBall:  return "CLEAR BALL!";
+    case PlayCalloutType::CenterBall: return "CENTER BALL!";
     case PlayCalloutType::AerialHit:  return "AERIAL HIT!";
     case PlayCalloutType::FirstTouch: return "FIRST TOUCH!";
     case PlayCalloutType::Demolition: return "DEMOLITION!";
@@ -184,8 +190,14 @@ const char* CalloutTitle(PlayCalloutType type) noexcept {
 
 Vec3 CalloutAccentColor(PlayCalloutType type) noexcept {
     switch (type) {
-    case PlayCalloutType::EpicSave:   return {0.22f, 0.88f, 1.00f};
-    case PlayCalloutType::AerialHit:  return {0.42f, 0.82f, 1.00f};
+    case PlayCalloutType::EpicSave:   return {0.22f, 0.94f, 1.00f};
+    case PlayCalloutType::Save:       return {0.34f, 0.78f, 1.00f};
+    case PlayCalloutType::ShotOnGoal: return {1.00f, 0.62f, 0.18f};
+    case PlayCalloutType::Assist:     return {0.28f, 0.96f, 0.64f};
+    case PlayCalloutType::Goal:       return {1.00f, 0.90f, 0.24f};
+    case PlayCalloutType::ClearBall:  return {0.56f, 0.88f, 1.00f};
+    case PlayCalloutType::CenterBall: return {1.00f, 0.82f, 0.34f};
+    case PlayCalloutType::AerialHit:  return {0.58f, 0.78f, 1.00f};
     case PlayCalloutType::FirstTouch: return {1.00f, 0.84f, 0.26f};
     case PlayCalloutType::Demolition: return {1.00f, 0.42f, 0.16f};
     case PlayCalloutType::None:       return {0.80f, 0.86f, 0.94f};
@@ -1705,8 +1717,8 @@ MenuAction MenuHud::HandleFreePlaySetupMenu(BitmapFont& font, int win_w, int win
     garage_preview_team_ = settings.freeplay.player_team;
     DrawScreenScrim(font, w, h, 0.58f);
 
-    // Core (3): 0=Arena, 1=Boost, 2=Speed | Toggle: 3=More Options | Extra (4): 4..7 | CTA + Back
-    const int num_opts = show_more_options_ ? 7 : 3;
+    // Core (4): 0=Arena, 1=Boost, 2=Speed, 3=Bot Auto-Pilot | Toggle: 4=More Options | Extra (4): 4..7 | CTA + Back
+    const int num_opts = show_more_options_ ? 8 : 4;
     const int more_row = num_opts;
     const int start_row = num_opts + 1;
     const int back_row = num_opts + 2;
@@ -1718,12 +1730,12 @@ MenuAction MenuHud::HandleFreePlaySetupMenu(BitmapFont& font, int win_w, int win
 
     const float pw = std::clamp(w * 0.44f, 440.0f, 560.0f);
     const float px = (w - pw) * 0.5f;
-    DrawUnifiedHeaderBar(sdf_ui_, font, px, 22.0f, pw, "FREE PLAY", "OPEN ARENA PRACTICE  //  [R] RESET  [1-5] BALL",
+    DrawUnifiedHeaderBar(sdf_ui_, font, px, 22.0f, pw, "FREE PLAY", "OPEN ARENA PRACTICE  //  [R] RESET  [1-6] TOOLS",
                          0.18f, 0.92f, 0.60f, TrainingBoostModeName(settings.freeplay.boost_mode),
                          ProceduralArt::VectorIcon::Boost);
 
     const float py = 92.0f + (1.0f - EaseOutCubic(screen_fade_)) * 12.0f;
-    const float ph = std::min(show_more_options_ ? 556.0f : 396.0f, h - kFooterHeight - 92.0f - 16.0f);
+    const float ph = std::min(show_more_options_ ? 586.0f : 436.0f, h - kFooterHeight - 92.0f - 16.0f);
     DrawGlassPanel(sdf_ui_, px, py, pw, ph, 0.18f, 0.92f, 0.60f, 0.93f, 0.0f, 14.0f);
 
     MenuAction action = MenuAction::None;
@@ -1819,12 +1831,24 @@ MenuAction MenuHud::HandleFreePlaySetupMenu(BitmapFont& font, int win_w, int win
         }
     }
 
+    // 3: Bot Auto-Pilot (Neural V6)
+    {
+        std::snprintf(buf, sizeof(buf), "< %s >", fp.bot_autopilot ? "ON (NEURAL)" : "OFF");
+        const int d = draw_fp_row(3, "BOT AUTO-PILOT", buf,
+                                  fp.bot_autopilot ? Vec3{0.96f, 0.42f, 1.00f} : Vec3{0.62f, 0.72f, 0.84f});
+        if (d != 0) {
+            fp.bot_autopilot = !fp.bot_autopilot;
+            PlayUiSfx(UiSound::Toggle);
+            action = MenuAction::SettingsChanged;
+        }
+    }
+
     if (show_more_options_) {
-        // 3: Recharge Delay
+        // 4: Recharge Delay
         {
             const bool is_auto = (fp.boost_mode == TrainingBoostMode::AutoRefill);
             std::snprintf(buf, sizeof(buf), is_auto ? "< %.1fs >" : "AUTO-REFILL ONLY", fp.boost_recharge_delay);
-            const int d = draw_fp_row(3, "RECHARGE DELAY", buf, {0.36f, 0.92f, 0.72f}, !is_auto);
+            const int d = draw_fp_row(4, "RECHARGE DELAY", buf, {0.36f, 0.92f, 0.72f}, !is_auto);
             if (d != 0 && is_auto) {
                 fp.boost_recharge_delay = std::clamp(
                     std::round((fp.boost_recharge_delay + static_cast<float>(d) * 0.5f) * 2.0f) * 0.5f,
@@ -1833,10 +1857,10 @@ MenuAction MenuHud::HandleFreePlaySetupMenu(BitmapFont& font, int win_w, int win
                 action = MenuAction::SettingsChanged;
             }
         }
-        // 4: Goal Reset
+        // 5: Goal Reset
         {
             std::snprintf(buf, sizeof(buf), "< %s >", fp.disable_goal_reset ? "OFF" : "ON");
-            const int d = draw_fp_row(4, "GOAL RESET", buf,
+            const int d = draw_fp_row(5, "GOAL RESET", buf,
                                       fp.disable_goal_reset ? Vec3{0.96f, 0.76f, 0.34f} : Vec3{0.34f, 0.94f, 0.58f});
             if (d != 0) {
                 fp.disable_goal_reset = !fp.disable_goal_reset;
@@ -1844,21 +1868,21 @@ MenuAction MenuHud::HandleFreePlaySetupMenu(BitmapFont& font, int win_w, int win
                 action = MenuAction::SettingsChanged;
             }
         }
-        // 5: Hotkeys HUD
+        // 6: Hotkeys HUD
         {
             std::snprintf(buf, sizeof(buf), "< %s >", fp.show_controls_hud ? "ON" : "OFF");
-            const int d = draw_fp_row(5, "HOTKEYS HUD", buf, {0.76f, 0.86f, 1.00f});
+            const int d = draw_fp_row(6, "HOTKEYS HUD", buf, {0.76f, 0.86f, 1.00f});
             if (d != 0) {
                 fp.show_controls_hud = !fp.show_controls_hud;
                 PlayUiSfx(UiSound::Toggle);
                 action = MenuAction::SettingsChanged;
             }
         }
-        // 6: Car Team Color
+        // 7: Car Team Color
         {
             const bool is_blue = (fp.player_team == Team::Blue);
             std::snprintf(buf, sizeof(buf), is_blue ? "< BLUE >" : "< ORANGE >");
-            const int d = draw_fp_row(6, "CAR TEAM", buf,
+            const int d = draw_fp_row(7, "CAR TEAM", buf,
                                       is_blue ? Vec3{0.26f, 0.74f, 1.00f} : Vec3{1.00f, 0.58f, 0.18f});
             if (d != 0) {
                 fp.player_team = is_blue ? Team::Orange : Team::Blue;
@@ -1884,7 +1908,7 @@ MenuAction MenuHud::HandleFreePlaySetupMenu(BitmapFont& font, int win_w, int win
         if ((clicked && r.Contains(static_cast<float>(click_x), static_cast<float>(click_y))) ||
             (active && confirm_edge)) {
             show_more_options_ = !show_more_options_;
-            selected_row_ = 3;
+            selected_row_ = 4;
             PlayUiSfx(UiSound::Toggle);
         }
     }
@@ -3971,7 +3995,7 @@ MenuAction MenuHud::HandlePauseMenu(BitmapFont& font, int win_w, int win_h,
                               "ADJUST TRAINING SETTINGS LIVE WITHOUT LEAVING THE PITCH",
                               0.52f, 0.92f, 0.74f, 0.92f);
 
-        constexpr int kNumRows = 9;
+        constexpr int kNumRows = 10;
         selected_row_ = std::clamp(selected_row_, 0, kNumRows - 1);
         if (input.ConsumeMenuUp()) selected_row_ = (selected_row_ + kNumRows - 1) % kNumRows;
         if (input.ConsumeMenuDown()) selected_row_ = (selected_row_ + 1) % kNumRows;
@@ -4091,19 +4115,30 @@ MenuAction MenuHud::HandlePauseMenu(BitmapFont& font, int win_w, int win_h,
             }
         }
         {
+            std::snprintf(buf, sizeof(buf), "< %s >", fp.bot_autopilot ? "ON (NEURAL)" : "OFF");
+            if (draw_item(6, "BOT AUTO-PILOT  [6]", buf, false,
+                          fp.bot_autopilot ? 0.96f : 0.62f,
+                          fp.bot_autopilot ? 0.42f : 0.72f,
+                          fp.bot_autopilot ? 1.00f : 0.84f).second != 0) {
+                fp.bot_autopilot = !fp.bot_autopilot;
+                PlayUiSfx(UiSound::Toggle);
+                if (action == MenuAction::None) action = MenuAction::SettingsChanged;
+            }
+        }
+        {
             char garage_lbl[72]{};
             std::snprintf(garage_lbl, sizeof(garage_lbl), "GARAGE  (%s)", cosmetics::BodyName(settings.loadout.body));
-            if (draw_item(6, garage_lbl, "", true, 0.94f, 0.56f, 0.14f).first && action == MenuAction::None) {
+            if (draw_item(7, garage_lbl, "", true, 0.94f, 0.56f, 0.14f).first && action == MenuAction::None) {
                 PlayUiSfx(UiSound::Select);
                 open_garage = true;
             }
         }
-        if (draw_item(7, "OPTIONS & CONTROLS", "", true, 0.32f, 0.68f, 0.78f).first &&
+        if (draw_item(8, "OPTIONS & CONTROLS", "", true, 0.32f, 0.68f, 0.78f).first &&
             action == MenuAction::None && !open_garage) {
             PlayUiSfx(UiSound::Select);
             open_opts = true;
         }
-        if (draw_item(8, "EXIT TO MAIN MENU", "", true, 0.84f, 0.32f, 0.20f).first &&
+        if (draw_item(9, "EXIT TO MAIN MENU", "", true, 0.84f, 0.32f, 0.20f).first &&
             action == MenuAction::None && !open_garage && !open_opts) {
             PlayUiSfx(UiSound::Back);
             action = MenuAction::ReturnToMainMenu;
@@ -5570,15 +5605,23 @@ bool MenuHud::DrawHud(BitmapFont& font,
         const float fp_x = cx - fp_w * 0.5f;
         const float fp_y = 14.0f;
 
+        const bool bot_ap = cfg.freeplay.bot_autopilot;
+        const float ac_r = bot_ap ? 0.92f : 0.20f;
+        const float ac_g = bot_ap ? 0.38f : 0.92f;
+        const float ac_b = bot_ap ? 1.00f : 0.60f;
         sdf_ui_.DrawChamferBox(fp_x, fp_y, fp_w, fp_h, 9.0f, kSkewCard,
                                {0.05f, 0.11f, 0.16f, 0.92f}, {0.03f, 0.06f, 0.10f, 0.94f},
-                               {0.20f, 0.92f, 0.60f, 0.86f}, 1.5f, 4.0f);
+                               {ac_r, ac_g, ac_b, 0.86f}, 1.5f, 4.0f);
         sdf_ui_.DrawChamferBox(fp_x + 8.0f, fp_y, fp_w - 16.0f, 3.5f, 1.5f, kSkewCard,
-                               {0.22f, 0.94f, 0.62f, 0.98f}, {0.14f, 0.78f, 0.48f, 0.98f},
+                               {ac_r, ac_g, ac_b, 0.98f}, {ac_r * 0.75f, ac_g * 0.75f, ac_b * 0.75f, 0.98f},
                                {0.0f, 0.0f, 0.0f, 0.0f}, 0.0f, 2.0f);
 
         const int spd_pct = static_cast<int>(std::round(cfg.freeplay.game_speed * 100.0f));
-        if (spd_pct < 100) {
+        if (bot_ap && spd_pct < 100) {
+            std::snprintf(buf, sizeof(buf), "AI AUTO-PILOT  //  %d%%", spd_pct);
+        } else if (bot_ap) {
+            std::snprintf(buf, sizeof(buf), "FREE PLAY  //  AI AUTO-PILOT");
+        } else if (spd_pct < 100) {
             std::snprintf(buf, sizeof(buf), "FREE PLAY  //  %d%% SPEED", spd_pct);
         } else {
             std::snprintf(buf, sizeof(buf), "FREE PLAY  //  TRAINING");
@@ -5588,7 +5631,8 @@ bool MenuHud::DrawHud(BitmapFont& font,
         const int goals_scored = (human_car_id < snap.num_cars) ? snap.cars[human_car_id].goals : 0;
         std::snprintf(buf, sizeof(buf), "BOOST: %s  |  GOALS: %d",
                       TrainingBoostModeName(cfg.freeplay.boost_mode), goals_scored);
-        font.DrawTextCentered(cx, fp_y + 29.0f, 1.05f, buf, 0.62f, 0.94f, 0.78f, 0.95f);
+        font.DrawTextCentered(cx, fp_y + 29.0f, 1.05f, buf,
+                              bot_ap ? 0.94f : 0.62f, bot_ap ? 0.68f : 0.94f, bot_ap ? 1.00f : 0.78f, 0.95f);
     } else {
         // Skewed chamfered Blue | Timer | Orange Scoreboard (#00B8FF/#1E6BFF & #FF6A00/#FF9E00)
         const float sb_w = 356.0f;
@@ -5704,9 +5748,9 @@ bool MenuHud::DrawHud(BitmapFont& font,
     if (!is_replay && match.num_active_callouts > 0) {
         const uint8_t n_callouts = std::min<uint8_t>(
             match.num_active_callouts, static_cast<uint8_t>(match.active_callouts.size()));
-        const float card_w = 262.0f;
-        const float card_h = 54.0f;
-        const float card_gap = 8.0f;
+        const float card_w = 268.0f;
+        const float card_h = (n_callouts >= 4) ? 46.0f : 54.0f;
+        const float card_gap = (n_callouts >= 4) ? 6.0f : 8.0f;
         const float card_x = w - card_w - 16.0f;
         float cur_cy = (cfg.mode == GameMode::Heatseeker) ? 58.0f : 74.0f;
 
@@ -5730,11 +5774,14 @@ bool MenuHud::DrawHud(BitmapFont& font,
                                    {tr, tg, tb, 0.96f * fade}, {tr * 0.7f, tg * 0.7f, tb * 0.7f, 0.96f * fade},
                                    {0.0f, 0.0f, 0.0f, 0.0f}, 0.0f, 0.0f);
 
-            ProceduralArt::DrawCalloutMedal(font, ce.type, card_x + 28.0f, cur_cy + card_h * 0.5f, 38.0f, fade);
+            const float medal_sz = (n_callouts >= 4) ? 32.0f : 38.0f;
+            ProceduralArt::DrawCalloutMedal(font, ce.type, card_x + 26.0f, cur_cy + card_h * 0.5f, medal_sz, fade);
 
-            font.DrawText(card_x + 56.0f, cur_cy + 11.0f, 1.52f, CalloutTitle(ce.type),
+            const float title_sc = (n_callouts >= 4) ? 1.36f : 1.52f;
+            const float name_sc  = (n_callouts >= 4) ? 1.04f : 1.15f;
+            font.DrawText(card_x + 52.0f, cur_cy + ((n_callouts >= 4) ? 8.0f : 11.0f), title_sc, CalloutTitle(ce.type),
                           acc.x, acc.y, acc.z, fade);
-            font.DrawText(card_x + 56.0f, cur_cy + 32.0f, 1.15f,
+            font.DrawText(card_x + 52.0f, cur_cy + ((n_callouts >= 4) ? 27.0f : 32.0f), name_sc,
                           CarDisplayName(match, static_cast<int8_t>(ce.car_id)),
                           tr * 0.8f + 0.2f, tg * 0.8f + 0.2f, tb * 0.8f + 0.2f, 0.96f * fade);
 
@@ -5800,8 +5847,8 @@ bool MenuHud::DrawHud(BitmapFont& font,
 
         if (is_freeplay && cfg.freeplay.show_controls_hud) {
             const float fx = 20.0f;
-            const float fw = 256.0f;
-            const float fh = 128.0f;
+            const float fw = 264.0f;
+            const float fh = 144.0f;
             const float fy = h - 58.0f - fh;
             sdf_ui_.DrawChamferBox(fx, fy, fw, fh, 9.0f, kSkewCard * 0.45f,
                                    {0.05f, 0.10f, 0.16f, 0.86f}, {0.03f, 0.06f, 0.10f, 0.90f},
@@ -5816,6 +5863,11 @@ bool MenuHud::DrawHud(BitmapFont& font,
             font.DrawText(fx + 14.0f, fy + 74.0f, 1.05f, "[3 / DOWN]   LAUNCH BALL", 0.90f, 0.94f, 0.98f, 0.95f);
             font.DrawText(fx + 14.0f, fy + 90.0f, 1.05f, "[4 / LEFT]   DEFEND SHOT", 0.90f, 0.94f, 0.98f, 0.95f);
             font.DrawText(fx + 14.0f, fy + 106.0f, 1.05f, "[5]          ROLL TO WALL", 0.90f, 0.94f, 0.98f, 0.95f);
+            font.DrawText(fx + 14.0f, fy + 122.0f, 1.05f,
+                          cfg.freeplay.bot_autopilot ? "[6 / F8]     BOT AUTO-PILOT [ON]" : "[6 / F8]     BOT AUTO-PILOT",
+                          cfg.freeplay.bot_autopilot ? 0.96f : 0.90f,
+                          cfg.freeplay.bot_autopilot ? 0.56f : 0.94f,
+                          cfg.freeplay.bot_autopilot ? 1.00f : 0.98f, 0.98f);
         }
 
         if (cfg.mode == GameMode::Rumble) {
@@ -6117,7 +6169,7 @@ bool MenuHud::DrawHud(BitmapFont& font,
             font.DrawTextCentered(skip_rect.x + skip_rect.w * 0.5f, skip_rect.y + 29.0f, 1.05f,
                                   "SPACE / ENTER / A / CLICK", 0.78f, 0.90f, 1.0f, 0.95f);
         }
-    } else if (match.phase == MatchPhase::MatchOver) {
+    } else if (match.phase == MatchPhase::MatchOver && !IsMenuOpen()) {
         const bool is_tie = (match.blue_score == match.orange_score);
         const bool blue_won = (match.blue_score > match.orange_score);
         const float mr = is_tie ? 0.96f : (blue_won ? 0.00f : 1.00f);

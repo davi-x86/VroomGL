@@ -1746,3 +1746,416 @@ RL_TEST(Bridge_V5MultithreadDeterminismCurriculumAndBoostReward) {
         rl_batch_destroy(b5);
     }
 }
+
+RL_TEST(Bridge_ActionMask90SpeedflipAutoFlipAndMirrorEquivariance) {
+    const auto& lut_v3 = rl::nn::GetLookupTable90();
+    const auto& lut_v6 = rl::nn::GetLookupTable90V6();
+
+    // 1. Verify LUT90V6 aerial rows [42..89] have handbrake=0 and jump rows [24..41] have throttle=1, hb=0
+    for (uint32_t i = 0u; i < 24u; ++i) {
+        for (uint32_t k = 0u; k < 8u; ++k) {
+            RL_ASSERT_NEAR(lut_v6[i][k], lut_v3[i][k], 1e-6f);
+        }
+    }
+    for (uint32_t i = 24u; i < 42u; ++i) {
+        RL_ASSERT_NEAR(lut_v6[i][0], 1.0f, 1e-6f);
+        RL_ASSERT_NEAR(lut_v6[i][5], 1.0f, 1e-6f);
+        RL_ASSERT_NEAR(lut_v6[i][7], 0.0f, 1e-6f);
+    }
+    for (uint32_t i = 42u; i < 90u; ++i) {
+        RL_ASSERT_NEAR(lut_v6[i][5], 0.0f, 1e-6f);
+        RL_ASSERT_NEAR(lut_v6[i][7], 0.0f, 1e-6f);
+    }
+
+    // 2. Build exact Left<->Right mirror permutation on LUT90
+    std::array<uint32_t, 90> mirror_perm{};
+    for (uint32_t i = 0u; i < 90u; ++i) {
+        auto m = lut_v3[i];
+        m[1] = -m[1]; // steer
+        m[3] = -m[3]; // yaw
+        m[4] = -m[4]; // roll
+        uint32_t best = 0u;
+        float best_d = 1e9f;
+        for (uint32_t j = 0u; j < 90u; ++j) {
+            float d = 0.0f;
+            for (int k = 0; k < 8; ++k) {
+                const float diff = lut_v3[j][k] - m[k];
+                d += diff * diff;
+            }
+            if (d < best_d) {
+                best_d = d;
+                best = j;
+            }
+        }
+        RL_ASSERT_NEAR(best_d, 0.0f, 1e-6f);
+        mirror_perm[i] = best;
+    }
+
+    // 3. Exhaustive 1024-state check: perm(mask(s)) == mask(Ms), zero aerial on ground, zero boost when empty
+    for (uint32_t bits = 0u; bits < 1024u; ++bits) {
+        rl::CarState car{};
+        car.on_ground = ((bits & 1u) != 0u);
+        car.boost = ((bits & 2u) != 0u) ? 50.0f : 0.0f;
+        const bool prev_jump = ((bits & 4u) != 0u);
+        car.is_jumping = ((bits & 8u) != 0u);
+        car.has_jumped = ((bits & 16u) != 0u);
+        car.has_double_jumped = ((bits & 32u) != 0u);
+        car.has_flipped = ((bits & 64u) != 0u);
+        car.air_time_since_jump = ((bits & 128u) != 0u) ? 2.0f : 0.1f;
+        car.is_auto_flipping = ((bits & 256u) != 0u);
+        car.has_world_contact = ((bits & 512u) != 0u);
+
+        std::array<uint8_t, 90> mask{};
+        rl::nn::ComputeActionMask90(car, prev_jump, mask.data());
+
+        uint32_t valid_cnt = 0u;
+        for (uint32_t i = 0u; i < 90u; ++i) {
+            valid_cnt += mask[i];
+            // Exact L<->R equivariance: perm(mask(s)) == mask(Ms) (prevents KL -1e9 explosion!)
+            RL_ASSERT_EQ(mask[i], mask[mirror_perm[i]]);
+            if (car.on_ground && i >= 42u) {
+                RL_ASSERT_EQ(mask[i], static_cast<uint8_t>(0u));
+            }
+            if (car.boost < 1.0f && lut_v3[i][6] > 0.5f) {
+                RL_ASSERT_EQ(mask[i], static_cast<uint8_t>(0u));
+            }
+        }
+        RL_ASSERT(valid_cnt > 0u);
+    }
+
+    // 4. Live physics Speedflip test: tick 0 jump=1 -> tick 4 jump=0 -> tick 8 diagonal flip unmasked & executes!
+    {
+        RLWorld* w = rl_world_create(1u, static_cast<uint8_t>(rl::GameMode::Soccar));
+        RL_ASSERT(w != nullptr);
+        rl_world_reset_kickoff(w, 1u, 0u);
+
+        // Drive forward 16 ticks to build speed
+        RLCarInput drive{};
+        drive.throttle = 1.0f;
+        drive.boost = 1u;
+        RL_ASSERT_EQ(rl_world_set_input(w, 0u, &drive), 0);
+        rl_world_step_n(w, 16);
+
+        // Decision tick 0: verify on ground, jump=1 (roll==0) unmasked, aerials masked
+        std::array<uint8_t, 90> mask0{};
+        RL_ASSERT_EQ(rl_world_action_mask_90(w, 0u, 0u, mask0.data()), 0);
+        RL_ASSERT_EQ(mask0[42], static_cast<uint8_t>(0u));
+        // Find jump action (pitch=0, roll=0, boost=1) in [24..41]
+        uint32_t jump_idx = 90u;
+        uint32_t diag_flip_idx = 90u;
+        for (uint32_t i = 24u; i < 42u; ++i) {
+            if (std::fabs(lut_v6[i][2]) < 0.1f && std::fabs(lut_v6[i][4]) < 0.1f && lut_v6[i][6] > 0.5f) {
+                jump_idx = i;
+            }
+            if (lut_v6[i][2] < -0.5f && lut_v6[i][4] > 0.5f && lut_v6[i][6] > 0.5f) {
+                diag_flip_idx = i;
+            }
+        }
+        RL_ASSERT(jump_idx < 42u && diag_flip_idx < 42u);
+        RL_ASSERT_EQ(mask0[jump_idx], static_cast<uint8_t>(1u));
+        RL_ASSERT_EQ(mask0[diag_flip_idx], static_cast<uint8_t>(0u)); // on ground: no redundant roll!=0 jumps
+
+        // Apply jump=1 for 4 physics ticks (decision tick 0)
+        RLCarInput in_jump{};
+        in_jump.throttle = 1.0f;
+        in_jump.jump = 1u;
+        in_jump.boost = 1u;
+        RL_ASSERT_EQ(rl_world_set_input(w, 0u, &in_jump), 0);
+        rl_world_step_n(w, 4);
+
+        // Decision tick 1 (tick 4): release jump (jump=0) for 4 physics ticks
+        RLCarInput in_rel{};
+        in_rel.throttle = 1.0f;
+        in_rel.jump = 0u;
+        in_rel.boost = 1u;
+        RL_ASSERT_EQ(rl_world_set_input(w, 0u, &in_rel), 0);
+        rl_world_step_n(w, 4);
+
+        // Decision tick 2 (tick 8): prev_jump=0 -> ALL 18 directional flips (including diagonal speedflip) MUST be unmasked!
+        std::array<uint8_t, 90> mask2{};
+        RL_ASSERT_EQ(rl_world_action_mask_90(w, 0u, 0u, mask2.data()), 0);
+        for (uint32_t i = 24u; i < 42u; ++i) {
+            RL_ASSERT_EQ(mask2[i], static_cast<uint8_t>(1u));
+        }
+        RL_ASSERT_EQ(mask2[diag_flip_idx], static_cast<uint8_t>(1u));
+
+        // Execute diagonal speedflip and verify physics sets has_flipped == 1
+        RLCarInput in_flip{};
+        in_flip.throttle = lut_v6[diag_flip_idx][0];
+        in_flip.pitch = lut_v6[diag_flip_idx][2];
+        in_flip.roll = lut_v6[diag_flip_idx][4];
+        in_flip.jump = 1u;
+        in_flip.boost = 1u;
+        RL_ASSERT_EQ(rl_world_set_input(w, 0u, &in_flip), 0);
+        rl_world_step_n(w, 4);
+
+        RLCarState cs{};
+        RL_ASSERT_EQ(rl_world_get_car(w, 0u, &cs), 0);
+        RL_ASSERT_EQ(cs.has_flipped, static_cast<uint8_t>(1u));
+
+        // After flip is used, all [24..41] dodge actions must be masked while airborne
+        std::array<uint8_t, 90> mask3{};
+        RL_ASSERT_EQ(rl_world_action_mask_90(w, 0u, 0u, mask3.data()), 0);
+        for (uint32_t i = 24u; i < 42u; ++i) {
+            RL_ASSERT_EQ(mask3[i], static_cast<uint8_t>(0u));
+        }
+        rl_world_destroy(w);
+    }
+
+    // 5. Upside-down roof Auto-Flip test: jump=1 must stay unmasked and trigger auto-flip
+    {
+        RLWorld* w = rl_world_create(1u, static_cast<uint8_t>(rl::GameMode::Soccar));
+        RL_ASSERT(w != nullptr);
+        rl_world_reset_kickoff(w, 1u, 0u);
+
+        RLCarState cs{};
+        RL_ASSERT_EQ(rl_world_get_car(w, 0u, &cs), 0);
+        // Flip car 180 deg around X axis (upside down on roof)
+        cs.pos[2] = 30.0f;
+        cs.orient[0] = 1.0f;
+        cs.orient[1] = 0.0f;
+        cs.orient[2] = 0.0f;
+        cs.orient[3] = 0.0f;
+        cs.on_ground = 0u;
+        cs.has_jumped = 1u;
+        cs.has_double_jumped = 1u;
+        cs.has_flipped = 1u;
+        cs.boost = 0.0f;
+        RL_ASSERT_EQ(rl_world_set_car(w, 0u, &cs), 0);
+
+        RLCarInput idle{};
+        RL_ASSERT_EQ(rl_world_set_input(w, 0u, &idle), 0);
+        rl_world_step_n(w, 12);
+
+        RL_ASSERT_EQ(rl_world_get_car(w, 0u, &cs), 0);
+        RL_ASSERT_EQ(cs.on_ground, static_cast<uint8_t>(0u));
+        RL_ASSERT_EQ(cs.has_world_contact, static_cast<uint8_t>(1u));
+
+        std::array<uint8_t, 90> mask_roof{};
+        RL_ASSERT_EQ(rl_world_action_mask_90(w, 0u, 0u, mask_roof.data()), 0);
+        uint32_t roof_jump_valid = 0u;
+        for (uint32_t i = 24u; i < 42u; ++i) {
+            roof_jump_valid += mask_roof[i];
+        }
+        // boost==0, roll==0 -> 3 pitch bins allowed for auto-flip
+        RL_ASSERT_EQ(roof_jump_valid, 3u);
+
+        rl_world_destroy(w);
+    }
+
+    // 6. Verify EvaluateV3Masked respects mask and use_v6_lut toggle
+    {
+        auto make_v3_blob = [](uint32_t winning_idx) {
+            std::vector<uint8_t> buf;
+            auto push_u32 = [&](uint32_t v) {
+                for (int b = 0; b < 4; ++b) buf.push_back(static_cast<uint8_t>((v >> (b * 8)) & 0xFFu));
+            };
+            auto push_f32 = [&](float v) {
+                uint32_t bits = 0u;
+                std::memcpy(&bits, &v, sizeof(bits));
+                push_u32(bits);
+            };
+            push_u32(rl::nn::kFormatMagic);
+            push_u32(rl::nn::kFormatVersionV3);
+            push_u32(rl::nn::kObsDimV3);
+            push_u32(rl::nn::kActLogitsDimV2);
+            push_u32(1u); // single linear layer 88 -> 90
+            push_u32(static_cast<uint32_t>(rl::nn::Activation::ReLU));
+            push_u32(rl::nn::kObsDimV3);
+            push_u32(rl::nn::kActLogitsDimV2);
+            for (uint32_t i = 0u; i < rl::nn::kObsDimV3 * rl::nn::kActLogitsDimV2; ++i) push_f32(0.0f);
+            for (uint32_t i = 0u; i < rl::nn::kActLogitsDimV2; ++i) {
+                float bias = -1.0f;
+                if (i == winning_idx) bias = 10.0f;
+                else if (i == 16u) bias = 5.0f; // ground fallback
+                push_f32(bias);
+            }
+            return buf;
+        };
+
+        auto blob = make_v3_blob(50u); // aerial index 50 wins logits
+        rl::nn::NNPolicy pol;
+        RL_ASSERT(pol.LoadFromMemory(blob.data(), blob.size()));
+
+        std::array<float, rl::nn::kObsDimV3> obs{};
+        uint32_t rng = 1u;
+        rl::CarInput ci_v3{};
+        rl::CarInput ci_v6{};
+        rl::CarInput ci_masked{};
+        RL_ASSERT(pol.EvaluateV3Masked(obs.data(), nullptr, false, 0.0f, rng, ci_v3, nullptr));
+        RL_ASSERT(pol.EvaluateV3Masked(obs.data(), nullptr, true, 0.0f, rng, ci_v6, nullptr));
+        RL_ASSERT(ci_v3.handbrake);   // legacy LUT90 has hb=1 on aerial idx 50
+        RL_ASSERT(!ci_v6.handbrake);  // V6 LUT90 has hb=0 on aerial idx 50
+
+        // Mask out aerial idx 50 -> must pick idx 16 (ground) instead!
+        std::array<uint8_t, 90> m{};
+        m.fill(1u);
+        m[50] = 0u;
+        std::array<float, 8> act8{};
+        RL_ASSERT(pol.EvaluateV3Masked(obs.data(), m.data(), true, 0.0f, rng, ci_masked, act8.data()));
+        for (int k = 0; k < 8; ++k) {
+            RL_ASSERT_NEAR(act8[k], lut_v6[16][k], 1e-6f);
+        }
+    }
+}
+
+RL_TEST(Bridge_Obs104RLNNv4AndBatchV6Stats) {
+    // 1. obs_104 extends obs_88 bit-identically and preserves Blue<->Orange R_z(pi) symmetry
+    {
+        RLWorld* w = rl_world_create(1u, static_cast<uint8_t>(rl::GameMode::Soccar));
+        RL_ASSERT(w != nullptr);
+        rl_world_reset_kickoff(w, 1u, 0u);
+
+        std::array<float, RL_OBS_DIM_V3> o88{};
+        std::array<float, RL_OBS_DIM_V4> o104_b{};
+        std::array<float, RL_OBS_DIM_V4> o104_o{};
+        RL_ASSERT_EQ(rl_world_build_obs88(w, 0u, nullptr, nullptr, o88.data()), 0);
+        RL_ASSERT_EQ(rl_world_build_obs104(w, 0u, nullptr, nullptr, o104_b.data()), 0);
+        RL_ASSERT_EQ(rl_world_build_obs104(w, 1u, nullptr, nullptr, o104_o.data()), 0);
+
+        for (uint32_t i = 0u; i < RL_OBS_DIM_V3; ++i) {
+            RL_ASSERT_NEAR(o104_b[i], o88[i], 1e-6f);
+        }
+        // Symmetric kickoff: Blue and Orange obs_104 must match identically!
+        for (uint32_t i = 0u; i < RL_OBS_DIM_V4; ++i) {
+            RL_ASSERT(std::isfinite(o104_b[i]) && std::isfinite(o104_o[i]));
+            RL_ASSERT_NEAR(o104_b[i], o104_o[i], 1e-4f);
+        }
+        // Kickoff flag [99] == 1.0, small pad dist [89] < 1.0, opp_has_flip [103] == 1.0
+        RL_ASSERT_NEAR(o104_b[99], 1.0f, 1e-6f);
+        RL_ASSERT(o104_b[89] < 1.0f);
+        RL_ASSERT_NEAR(o104_b[103], 1.0f, 1e-6f);
+        rl_world_destroy(w);
+    }
+
+    // 2. RLNN v4 (104 -> 384x3 + LN -> 90) round-trip + EvaluateV4 masked
+    {
+        auto build_v4 = []() {
+            constexpr uint32_t kW = 384u;
+            std::vector<uint8_t> buf;
+            auto push_u32 = [&](uint32_t v) {
+                for (int b = 0; b < 4; ++b) buf.push_back(static_cast<uint8_t>((v >> (b * 8)) & 0xFFu));
+            };
+            auto push_f32 = [&](float v) {
+                uint32_t bits = 0u;
+                std::memcpy(&bits, &v, sizeof(bits));
+                push_u32(bits);
+            };
+            push_u32(rl::nn::kFormatMagic);
+            push_u32(rl::nn::kFormatVersionV4);
+            push_u32(rl::nn::kObsDimV4);
+            push_u32(rl::nn::kActLogitsDimV2);
+            push_u32(4u);
+            push_u32(static_cast<uint32_t>(rl::nn::Activation::ReLU));
+            const uint32_t dims[4][2] = {{104u, kW}, {kW, kW}, {kW, kW}, {kW, 90u}};
+            for (int l = 0; l < 4; ++l) {
+                const uint32_t in_d = dims[l][0], out_d = dims[l][1];
+                push_u32(in_d);
+                push_u32(out_d);
+                for (uint32_t i = 0; i < in_d * out_d; ++i) push_f32(0.0f);
+                for (uint32_t o = 0; o < out_d; ++o) {
+                    float b = 0.0f;
+                    if (l == 3) {
+                        b = (o == 55u) ? 9.0f : ((o == 14u) ? 4.0f : -1.0f);
+                    }
+                    push_f32(b);
+                }
+                if (l < 3) {
+                    for (uint32_t o = 0; o < out_d; ++o) push_f32(1.0f);
+                    for (uint32_t o = 0; o < out_d; ++o) push_f32(0.0f);
+                }
+            }
+            return buf;
+        };
+
+        auto blob = build_v4();
+        RL_ASSERT_EQ(blob.size(), static_cast<size_t>(1491872u));
+        rl::nn::NNPolicy pol;
+        RL_ASSERT(pol.LoadFromMemory(blob.data(), blob.size()));
+        RL_ASSERT(pol.IsV4());
+
+        std::array<float, 104> obs{};
+        std::array<uint8_t, 90> mask{};
+        mask.fill(1u);
+        mask[55] = 0u; // mask out winning aerial idx 55 -> must pick idx 14
+        uint32_t rng = 1u;
+        rl::CarInput ci{};
+        std::array<float, 8> act8{};
+        RL_ASSERT(pol.EvaluateV4(obs.data(), mask.data(), 0.0f, rng, ci, act8.data()));
+        const auto& lut_v6 = rl::nn::GetLookupTable90V6();
+        for (int k = 0; k < 8; ++k) {
+            RL_ASSERT_NEAR(act8[k], lut_v6[14][k], 1e-6f);
+        }
+    }
+
+    // 3. Batch V6 selfplay + scripted stepping + RLV6Stats per-term accounting
+    {
+        RLBatchConfig cfg{};
+        cfg.num_envs = 8u;
+        cfg.team_size = 1u;
+        cfg.tick_skip = 4u;
+        cfg.max_episode_ticks = 120u;
+        cfg.seed = 606u;
+
+        RLBatchEnv* b_sp = rl_batch_create(&cfg);
+        RLBatchEnv* b_lg = rl_batch_create(&cfg);
+        RL_ASSERT(b_sp != nullptr && b_lg != nullptr);
+
+        RLV6RewardWeights rw{};
+        rw.w_goal = 40.0f;
+        rw.w_field_pos_delta = 1.2f;
+        rw.w_ball_vel_to_goal = 0.05f;
+        rw.w_save_boost = 0.0015f;
+        rw.w_boost_pickup = 0.20f;
+        rw.w_speed_momentum = 0.0010f;
+        rw.w_car_to_ball = 0.008f;
+        rw.w_straight_hb_pen = 0.002f;
+        rw.w_touch = 0.50f;
+        rw.w_first_touch = 1.5f;
+        rw.w_kickoff_win = 1.0f;
+        rw.w_shot = 1.2f;
+        rw.w_save = 1.2f;
+        rw.w_aerial_hit = 0.8f;
+        rw.w_demo = 1.5f;
+        rw.w_smart_flip = 0.15f;
+        RL_ASSERT_EQ(rl_batch_set_v6_reward_weights(b_sp, &rw), 0);
+        RL_ASSERT_EQ(rl_batch_set_v6_reward_weights(b_lg, &rw), 0);
+
+        std::vector<float> obs(8u * 2u * RL_OBS_DIM_V4, 0.0f);
+        std::vector<uint8_t> mask(8u * 2u * RL_ACT_LOGITS_DIM_V2, 0u);
+        std::vector<float> rew(8u * 2u, 0.0f);
+        std::vector<uint8_t> done(8u, 0u);
+        std::vector<float> info(8u * 4u, 0.0f);
+        std::vector<float> act_sp(8u * 2u * RL_ACT_CHANNELS, 0.0f);
+        std::vector<float> act_lg(8u * RL_ACT_CHANNELS, 0.0f);
+        for (uint32_t i = 0; i < 16u; ++i) {
+            act_sp[i * 8u + 0u] = 1.0f;
+            act_sp[i * 8u + 6u] = 1.0f;
+        }
+        for (uint32_t i = 0; i < 8u; ++i) {
+            act_lg[i * 8u + 0u] = 1.0f;
+        }
+
+        RL_ASSERT_EQ(rl_batch_reset_v6(b_sp, obs.data(), mask.data()), 0);
+        RL_ASSERT_EQ(rl_batch_reset_v6(b_lg, obs.data(), mask.data()), 0);
+        for (int s = 0; s < 35; ++s) {
+            RL_ASSERT_EQ(rl_batch_step_v6(b_sp, act_sp.data(), obs.data(), mask.data(), rew.data(), done.data(), info.data()), 0);
+            RL_ASSERT_EQ(rl_batch_step_scripted_v6(b_lg, act_lg.data(), 2u, obs.data(), mask.data(), rew.data(), done.data(), info.data()), 0);
+            for (float v : obs) RL_ASSERT(std::isfinite(v));
+            for (float r : rew) RL_ASSERT(std::isfinite(r));
+        }
+
+        RLV6Stats st_sp{};
+        RLV6Stats st_lg{};
+        RL_ASSERT_EQ(rl_batch_pop_v6_stats(b_sp, &st_sp), 0);
+        RL_ASSERT_EQ(rl_batch_pop_v6_stats(b_lg, &st_lg), 0);
+        RL_ASSERT(st_sp.agent_steps == 8u * 35u);
+        RL_ASSERT(st_lg.agent_steps == 8u * 35u);
+        RL_ASSERT(st_sp.episodes >= 8u);
+        RL_ASSERT(st_sp.sum_speed_kmh > 0.0f);
+        RL_ASSERT(std::isfinite(st_sp.sum_abs_c2b) && std::isfinite(st_sp.sum_abs_save_boost));
+
+        rl_batch_destroy(b_sp);
+        rl_batch_destroy(b_lg);
+    }
+}

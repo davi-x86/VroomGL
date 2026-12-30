@@ -1489,8 +1489,10 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
         }
     }
 
-    // Ball (hidden after goal explosion during GoalScored celebration)
-    const bool hide_exploded_ball = (match.phase == MatchPhase::GoalScored);
+    // 4. Ball (hidden after goal explosion during GoalScored celebration and post-explosion Replay frames)
+    const bool hide_exploded_ball =
+        (match.phase == MatchPhase::GoalScored) ||
+        (match.phase == MatchPhase::ReplayPlayback && snap.ball.is_exploded);
     if (!hide_exploded_ball && IsSphereInFrustum(frustum, snap.ball.pos, 135.0f)) {
         Vec3 ball_tint{1.0f, 1.0f, 1.0f};
         Vec3 ball_emissive{0.05f, 0.05f, 0.06f};

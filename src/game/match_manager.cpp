@@ -121,6 +121,9 @@ void MatchManager::StartMatch(const MatchConfig& cfg) {
         AssignCarLoadouts();
         freeplay_boost_idle_timer_ = 0.0f;
         freeplay_goal_reset_timer_ = 0.0f;
+        if (config_.freeplay.bot_autopilot) {
+            (void)BotController::EnsureNeuralPolicyLoaded();
+        }
         ResetFreePlayShot();
     } else if (config_.mode == GameMode::TrainingPack) {
         state_.phase = MatchPhase::ActivePlay;
@@ -221,6 +224,7 @@ void MatchManager::SetHumanLoadouts(const std::array<CarLoadout, cfg::MAX_LOCAL_
 
 void MatchManager::SetFreePlaySettings(const FreePlaySettings& fp) noexcept {
     const Team prev_team = config_.freeplay.player_team;
+    const bool prev_autopilot = config_.freeplay.bot_autopilot;
     config_.freeplay = fp;
     if (config_.mode == GameMode::FreePlay && world_.NumCars() > 0) {
         CarState& car = world_.MutableCar(0);
@@ -229,6 +233,14 @@ void MatchManager::SetFreePlaySettings(const FreePlaySettings& fp) noexcept {
         }
         if (fp.boost_mode == TrainingBoostMode::Unlimited) {
             car.boost = cfg::CAR_BOOST_MAX;
+        }
+        if (fp.bot_autopilot != prev_autopilot) {
+            if (fp.bot_autopilot) {
+                (void)BotController::EnsureNeuralPolicyLoaded();
+                bots_[0].Reset();
+                predictor_.Invalidate();
+            }
+            car.is_human = human_controlled_ && !fp.bot_autopilot;
         }
     }
 }
@@ -250,7 +262,7 @@ void MatchManager::ResetFreePlayShot() noexcept {
     car.id = 0;
     car.team = config_.freeplay.player_team;
     car.body = state_.car_loadouts[0].body;
-    car.is_human = human_controlled_;
+    car.is_human = human_controlled_ && !config_.freeplay.bot_autopilot;
     car.goals = keep_goals;
     car.pos = Vec3{0.0f, is_blue ? -2048.0f : 2048.0f, cfg::CAR_RESTING_Z};
     car.orient = Quat::FromEuler(0.0f, is_blue ? kHalfPi : -kHalfPi, 0.0f);
@@ -263,6 +275,7 @@ void MatchManager::ResetFreePlayShot() noexcept {
         pad.cooldown_timer = 0.0f;
     }
 
+    bots_[0].Reset();
     freeplay_boost_idle_timer_ = 0.0f;
     freeplay_goal_reset_timer_ = 0.0f;
     state_.phase = MatchPhase::ActivePlay;
@@ -274,6 +287,17 @@ void MatchManager::ResetFreePlayShot() noexcept {
 bool MatchManager::ExecuteFreePlayCommand(FreePlayCommand cmd) noexcept {
     if (config_.mode != GameMode::FreePlay || world_.NumCars() == 0 || cmd == FreePlayCommand::None) {
         return false;
+    }
+
+    if (cmd == FreePlayCommand::ToggleBotAutoPilot) {
+        config_.freeplay.bot_autopilot = !config_.freeplay.bot_autopilot;
+        if (config_.freeplay.bot_autopilot) {
+            (void)BotController::EnsureNeuralPolicyLoaded();
+            bots_[0].Reset();
+            predictor_.Invalidate();
+        }
+        world_.MutableCar(0).is_human = human_controlled_ && !config_.freeplay.bot_autopilot;
+        return true;
     }
 
     if (cmd == FreePlayCommand::ResetBall) {
@@ -376,6 +400,7 @@ bool MatchManager::ExecuteFreePlayCommand(FreePlayCommand cmd) noexcept {
         ball.vel = Vec3{side_sign * 1050.0f, flat_fwd.y * 220.0f, 120.0f};
         break;
     }
+    case FreePlayCommand::ToggleBotAutoPilot:
     case FreePlayCommand::ResetBall:
     case FreePlayCommand::None:
         break;
@@ -585,23 +610,29 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
     }
 
     if (config_.mode == GameMode::FreePlay) {
-        // Free Play (Training): 1 car, no match timer, custom boost modes, optional goal reset
-        frame_inputs_[0] = human_input;
-        if (human_controlled_ && state_.phase == MatchPhase::ActivePlay) {
+        // Free Play (Training): 1 car, no match timer, custom boost modes, optional goal reset & AI auto-pilot
+        const FreePlaySettings& fp = config_.freeplay;
+        if (fp.bot_autopilot) {
+            predictor_.Update(world_, state_.heatseeker);
+            frame_inputs_[0] = bots_[0].ComputeInput(
+                0, world_, state_, predictor_.GetPrediction(), BotDifficulty::Neural);
+        } else {
+            frame_inputs_[0] = human_input;
+        }
+        if (human_controlled_ && !fp.bot_autopilot && state_.phase == MatchPhase::ActivePlay) {
             player_recorder_.RecordMatchTick(
-                world_, frame_inputs_, car_difficulties_, 0u, true, state_.tick_count);
+                world_, state_, frame_inputs_, car_difficulties_, 0u, true, state_.tick_count);
         }
         world_.SetCarInput(0, frame_inputs_[0]);
         stats_tracker_.PreStep(world_);
         world_.Step(cfg::DT);
 
         CarState& car = world_.MutableCar(0);
-        const FreePlaySettings& fp = config_.freeplay;
         if (fp.boost_mode == TrainingBoostMode::Unlimited) {
             car.boost = cfg::CAR_BOOST_MAX;
             freeplay_boost_idle_timer_ = 0.0f;
         } else if (fp.boost_mode == TrainingBoostMode::AutoRefill) {
-            if (human_input.boost && car.boost > 0.1f) {
+            if (frame_inputs_[0].boost && car.boost > 0.1f) {
                 freeplay_boost_idle_timer_ = 0.0f;
             } else {
                 freeplay_boost_idle_timer_ += cfg::DT;
@@ -613,9 +644,6 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
 
         last_step_events_ = world_.LastStepEvents();
         if (state_.phase == MatchPhase::ActivePlay) {
-            if (human_controlled_) {
-                player_recorder_.OnPostStepEvents(last_step_events_);
-            }
             stats_tracker_.PostStep(config_, state_, world_, last_step_events_, cfg::DT);
             if (last_step_events_.goal_scored) {
                 state_.last_goal_speed_kmh = world_.GetBall().vel.Length() * 0.036f;
@@ -629,7 +657,17 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
                 if (!fp.disable_goal_reset) {
                     state_.phase = MatchPhase::GoalScored;
                     freeplay_goal_reset_timer_ = 1.65f;
+                    BallState& b = world_.MutableBall();
+                    b.is_exploded = true;
+                    b.vel = Vec3::Zero();
+                    b.ang_vel = Vec3::Zero();
+                    b.is_frozen = false;
+                    b.frozen_timer = 0.0f;
+                    b.spiked_by_car_id = -1;
                 }
+            }
+            if (human_controlled_) {
+                player_recorder_.OnPostStepEvents(last_step_events_, state_);
             }
         } else if (state_.phase == MatchPhase::GoalScored) {
             stats_tracker_.TickCallouts(state_, cfg::DT);
@@ -705,7 +743,7 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
     }
     if (human_controlled_ && state_.phase == MatchPhase::ActivePlay && config_.mode == GameMode::Soccar) {
         player_recorder_.RecordMatchTick(
-            world_, frame_inputs_, car_difficulties_, human_car_id_, true, state_.tick_count);
+            world_, state_, frame_inputs_, car_difficulties_, human_car_id_, true, state_.tick_count);
     }
 
     stats_tracker_.PreStep(world_);
@@ -720,9 +758,6 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
 
     last_step_events_ = world_.LastStepEvents();
     if (state_.phase == MatchPhase::ActivePlay) {
-        if (human_controlled_ && config_.mode == GameMode::Soccar) {
-            player_recorder_.OnPostStepEvents(last_step_events_);
-        }
         for (uint8_t t = 0; t < last_step_events_.num_ball_touches; ++t) {
             const auto& touch = last_step_events_.ball_touches[t];
             if (touch.car_id < num_cars) {
@@ -755,11 +790,23 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
         }
 
         stats_tracker_.PostStep(config_, state_, world_, last_step_events_, cfg::DT);
+        if (human_controlled_ && config_.mode == GameMode::Soccar) {
+            player_recorder_.OnPostStepEvents(last_step_events_, state_);
+        }
     } else {
         stats_tracker_.TickCallouts(state_, cfg::DT);
     }
 
     const SoccarStepResult res = soccar_.Update(config_, state_, world_, cfg::DT);
+    if (state_.phase == MatchPhase::GoalScored && !world_.GetBall().is_exploded) {
+        BallState& b = world_.MutableBall();
+        b.is_exploded = true;
+        b.vel = Vec3::Zero();
+        b.ang_vel = Vec3::Zero();
+        b.is_frozen = false;
+        b.frozen_timer = 0.0f;
+        b.spiked_by_car_id = -1;
+    }
     if (state_.phase == MatchPhase::MatchOver) {
         player_recorder_.FlushToDisk();
     }

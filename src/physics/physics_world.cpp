@@ -190,6 +190,7 @@ void PhysicsWorld::PlaceBall(const Vec3& pos, const Vec3& vel, const Vec3& ang_v
     ball_.is_frozen = false;
     ball_.frozen_timer = 0.0f;
     ball_.spiked_by_car_id = -1;
+    ball_.is_exploded = false;
     curr_snapshot_ = BuildSnapshot();
 }
 
@@ -286,16 +287,18 @@ void PhysicsWorld::Step(float dt) {
     }
 
     // 2. Check spike detachment if host jumped, lost spikes, or was demolished
-    if (ball_.spiked_by_car_id >= 0 && ball_.spiked_by_car_id < static_cast<int8_t>(num_cars_)) {
-        CarState& host = cars_[ball_.spiked_by_car_id];
-        const bool jump_triggered = inputs_[host.id].jump && !prev_jump_[host.id];
-        if (host.is_demolished || !host.has_spikes || jump_triggered) {
+    if (!ball_.is_exploded) {
+        if (ball_.spiked_by_car_id >= 0 && ball_.spiked_by_car_id < static_cast<int8_t>(num_cars_)) {
+            CarState& host = cars_[ball_.spiked_by_car_id];
+            const bool jump_triggered = inputs_[host.id].jump && !prev_jump_[host.id];
+            if (host.is_demolished || !host.has_spikes || jump_triggered) {
+                ball_.spiked_by_car_id = -1;
+                host.has_spikes = false;
+                ball_.vel = host.vel + host.orient.RotateVec(Vec3{0.0f, 0.0f, 180.0f});
+            }
+        } else if (ball_.spiked_by_car_id >= static_cast<int8_t>(num_cars_)) {
             ball_.spiked_by_car_id = -1;
-            host.has_spikes = false;
-            ball_.vel = host.vel + host.orient.RotateVec(Vec3{0.0f, 0.0f, 180.0f});
         }
-    } else if (ball_.spiked_by_car_id >= static_cast<int8_t>(num_cars_)) {
-        ball_.spiked_by_car_id = -1;
     }
 
     // 3. Step cars
@@ -304,18 +307,20 @@ void PhysicsWorld::Step(float dt) {
         prev_jump_[i] = inputs_[i].jump;
     }
 
-    // 4. Step ball (or lock onto spike host)
-    if (ball_.spiked_by_car_id >= 0 && ball_.spiked_by_car_id < static_cast<int8_t>(num_cars_)) {
-        const CarState& host = cars_[ball_.spiked_by_car_id];
-        ball_.pos = host.pos + host.orient.RotateVec(Vec3{45.0f, 0.0f, 95.0f});
-        ball_.vel = host.vel;
-        ball_.ang_vel = host.ang_vel;
-        ball_.orient = host.orient;
-        ball_.is_frozen = false;
-        ball_.frozen_timer = 0.0f;
-        ResolveBallArenaCollision(ball_, arena_, &last_events_);
-    } else {
-        StepBall(ball_, arena_, dt, &last_events_);
+    // 4. Step ball (or lock onto spike host; skipped once ball has exploded post-goal)
+    if (!ball_.is_exploded) {
+        if (ball_.spiked_by_car_id >= 0 && ball_.spiked_by_car_id < static_cast<int8_t>(num_cars_)) {
+            const CarState& host = cars_[ball_.spiked_by_car_id];
+            ball_.pos = host.pos + host.orient.RotateVec(Vec3{45.0f, 0.0f, 95.0f});
+            ball_.vel = host.vel;
+            ball_.ang_vel = host.ang_vel;
+            ball_.orient = host.orient;
+            ball_.is_frozen = false;
+            ball_.frozen_timer = 0.0f;
+            ResolveBallArenaCollision(ball_, arena_, &last_events_);
+        } else {
+            StepBall(ball_, arena_, dt, &last_events_);
+        }
     }
 
     // 5. Iterative Car-Ball, Ball-Arena, Car-Car, Car-Arena resolution (handles pinches & demos)
@@ -327,11 +332,13 @@ void PhysicsWorld::Step(float dt) {
     // 6. Step boost pads
     StepBoostPads(boost_pads_, cars_, num_cars_, dt, last_events_);
 
-    // 7. Goal detection
-    Team scorer = Team::Blue;
-    if (arena_.IsInsideGoal(ball_.pos, EffectiveBallRadius(ball_), scorer)) {
-        last_events_.goal_scored = true;
-        last_events_.scoring_team = scorer;
+    // 7. Goal detection (skipped once ball has already exploded post-goal)
+    if (!ball_.is_exploded) {
+        Team scorer = Team::Blue;
+        if (arena_.IsInsideGoal(ball_.pos, EffectiveBallRadius(ball_), scorer)) {
+            last_events_.goal_scored = true;
+            last_events_.scoring_team = scorer;
+        }
     }
 
     // 8. Snapshot & replay ring buffer

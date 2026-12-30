@@ -444,10 +444,66 @@ void DrawAerialIcon(const TriCanvas& c) noexcept {
     c.Star4(0.0f, -0.52f, 0.20f, 0.07f, {1.00f, 1.00f, 0.92f, 1.0f});
 }
 
+void DrawAssistMedal(const TriCanvas& c) noexcept {
+    const Color4 mint{0.24f, 0.94f, 0.62f, 1.0f};
+    const Color4 mint_hi{0.72f, 1.00f, 0.86f, 1.0f};
+    c.Ring(0.0f, 0.0f, 0.74f, 0.88f, 16, 0.0f, 2.0f * kPi, mint);
+    // Double forward playmaker chevrons
+    c.Tri(-0.46f, -0.44f,  0.04f,  0.00f, -0.46f,  0.44f, mint);
+    c.Tri(-0.46f, -0.22f, -0.20f,  0.00f, -0.46f,  0.22f, {0.06f, 0.14f, 0.12f, 1.0f});
+    c.Tri(-0.02f, -0.44f,  0.50f,  0.00f, -0.02f,  0.44f, mint_hi);
+    c.Tri(-0.02f, -0.22f,  0.24f,  0.00f, -0.02f,  0.22f, {0.06f, 0.14f, 0.12f, 1.0f});
+}
+
+void DrawClearBallMedal(const TriCanvas& c) noexcept {
+    const Color4 ice{0.46f, 0.88f, 1.00f, 1.0f};
+    const Color4 ice_hi{0.82f, 0.97f, 1.00f, 1.0f};
+    // Outward clearing arc + upward arrow
+    c.Ring(0.0f, 0.14f, 0.52f, 0.68f, 12, kPi * 1.15f, kPi * 0.70f, ice);
+    c.ThickSegment({0.0f, 0.74f}, {0.0f, -0.44f}, 0.09f, ice);
+    c.Tri(0.0f, -0.82f, -0.38f, -0.32f, 0.38f, -0.32f, ice_hi);
+}
+
+void DrawCenterBallMedal(const TriCanvas& c) noexcept {
+    const Color4 gold{1.00f, 0.80f, 0.28f, 1.0f};
+    const Color4 gold_hi{1.00f, 0.95f, 0.72f, 1.0f};
+    // Crosshair center target + ball core
+    c.Ring(0.0f, 0.0f, 0.66f, 0.80f, 16, 0.0f, 2.0f * kPi, gold);
+    c.ThickSegment({-0.88f, 0.0f}, {-0.38f, 0.0f}, 0.07f, gold_hi);
+    c.ThickSegment({ 0.38f, 0.0f}, { 0.88f, 0.0f}, 0.07f, gold_hi);
+    DrawSoccerBallOctagon(c, 0.0f, 0.0f, 0.36f);
+}
+
+void DrawGoalMedal(const TriCanvas& c) noexcept {
+    const Color4 gold{1.00f, 0.86f, 0.20f, 1.0f};
+    const Color4 hi{1.00f, 0.98f, 0.76f, 1.0f};
+    c.Ring(0.0f, 0.0f, 0.76f, 0.90f, 16, 0.0f, 2.0f * kPi, gold);
+    c.Star4(0.0f, 0.0f, 0.74f, 0.26f, gold);
+    c.Star4(0.0f, 0.0f, 0.44f, 0.14f, hi);
+}
+
 void DrawCalloutToCanvas(const TriCanvas& c, PlayCalloutType type, bool draw_none) noexcept {
     switch (type) {
     case PlayCalloutType::EpicSave:
         DrawEpicSaveMedal(c);
+        break;
+    case PlayCalloutType::Save:
+        DrawGoalieIcon(c);
+        break;
+    case PlayCalloutType::ShotOnGoal:
+        DrawStrikerIcon(c);
+        break;
+    case PlayCalloutType::Assist:
+        DrawAssistMedal(c);
+        break;
+    case PlayCalloutType::ClearBall:
+        DrawClearBallMedal(c);
+        break;
+    case PlayCalloutType::CenterBall:
+        DrawCenterBallMedal(c);
+        break;
+    case PlayCalloutType::Goal:
+        DrawGoalMedal(c);
         break;
     case PlayCalloutType::AerialHit:
         DrawAerialHitMedal(c);

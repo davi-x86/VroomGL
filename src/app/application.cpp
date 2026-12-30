@@ -997,7 +997,9 @@ int Application::Run() {
             fp_cmd != FreePlayCommand::None) {
             if (match_manager_->ExecuteFreePlayCommand(fp_cmd)) {
                 audio_.TriggerUiToggle();
-                if (fp_cmd == FreePlayCommand::ResetBall) {
+                if (fp_cmd == FreePlayCommand::ToggleBotAutoPilot) {
+                    settings_.freeplay.bot_autopilot = match_manager_->Config().freeplay.bot_autopilot;
+                } else if (fp_cmd == FreePlayCommand::ResetBall) {
                     const PhysicsSnapshot snap = match_manager_->GetRenderSnapshot(1.0f);
                     if (snap.num_cars > 0) {
                         cameras_[0].Reset(snap.cars[0].pos, snap.cars[0].orient, snap.ball.pos);
@@ -1060,9 +1062,13 @@ int Application::Run() {
                 const bool suppress_goal_fx = (cfg_mode == GameMode::FreePlay &&
                                                settings_.freeplay.disable_goal_reset);
 
+                std::array<CarInput, cfg::MAX_LOCAL_PLAYERS> fx_inputs = human_inputs;
+                if (cfg_mode == GameMode::FreePlay && settings_.freeplay.bot_autopilot) {
+                    fx_inputs[0] = match_manager_->LastCarInput(0u);
+                }
                 events_tracker_.UpdateFromSimStep(
                     prev_snap, curr_snap, phase_before_step, step_ms,
-                    step_events, human_inputs, active_players, human_car_ids,
+                    step_events, fx_inputs, active_players, human_car_ids,
                     suppress_goal_fx, frame_events_);
 
                 const bool is_replay_step = (step_ms.phase == MatchPhase::ReplayPlayback);
@@ -1292,14 +1298,21 @@ int Application::Run() {
             case MenuAction::RestartMatch:
                 ApplySettings();
                 StartNewMatch();
+                menu_hud_.StartLoadingScreen(settings_.arena_theme, settings_.last_mode,
+                                             settings_.last_team_size, settings_.local_players);
                 break;
             case MenuAction::StartSeasonMatch:
                 ApplySettings();
                 StartSeasonMatch();
+                menu_hud_.StartLoadingScreen(settings_.arena_theme, GameMode::Soccar,
+                                             season_.team_size, season_.local_players,
+                                             true, static_cast<uint8_t>(season_.current_round + 1u));
                 break;
             case MenuAction::StartLanMatch:
                 ApplySettings();
                 StartLanHostMatch();
+                menu_hud_.StartLoadingScreen(settings_.arena_theme, settings_.last_mode,
+                                             settings_.last_team_size, lan_.HostTotalPlayers());
                 break;
             case MenuAction::LanDisconnect:
                 lan_.Disconnect();
@@ -1311,18 +1324,22 @@ int Application::Run() {
             case MenuAction::StartFreePlay:
                 ApplySettings();
                 StartFreePlay();
+                menu_hud_.StartLoadingScreen(settings_.arena_theme, GameMode::FreePlay, 1u, 1u);
                 break;
             case MenuAction::StartStrikerPack:
                 ApplySettings();
                 StartTrainingPack(TrainingPackCategory::Striker);
+                menu_hud_.StartLoadingScreen(settings_.arena_theme, GameMode::TrainingPack, 1u, 1u);
                 break;
             case MenuAction::StartGoaliePack:
                 ApplySettings();
                 StartTrainingPack(TrainingPackCategory::Goalie);
+                menu_hud_.StartLoadingScreen(settings_.arena_theme, GameMode::TrainingPack, 1u, 1u);
                 break;
             case MenuAction::StartAerialPack:
                 ApplySettings();
                 StartTrainingPack(TrainingPackCategory::Aerial);
+                menu_hud_.StartLoadingScreen(settings_.arena_theme, GameMode::TrainingPack, 1u, 1u);
                 break;
             case MenuAction::ResetFreePlayShot:
                 match_manager_->ExecuteFreePlayCommand(FreePlayCommand::ResetBall);
@@ -1477,7 +1494,8 @@ int Application::Run() {
             // Live replay audio + goal explosion particles + shake when ball crosses the goal line
             if (!menu_hud_.IsMenuOpen()) {
                 StepEvents rep_ev{};
-                if (!replay_goal_fx_fired_ && std::fabs(render_snap.ball.pos.y) > cfg::ARENA_EXTENT_Y) {
+                if (!replay_goal_fx_fired_ &&
+                    (render_snap.ball.is_exploded || std::fabs(render_snap.ball.pos.y) > cfg::ARENA_EXTENT_Y)) {
                     replay_goal_fx_fired_ = true;
                     rep_ev.goal_scored = true;
                     rep_ev.scoring_team = scoring_team;
@@ -1607,8 +1625,26 @@ int Application::Run() {
                                                      settings_.last_team_size, settings_.local_players);
                     }
                 } else if (moa == MatchOverAction::SeasonTable) {
+                    lan_.Disconnect();
+                    active_match_is_lan_ = false;
+                    active_match_is_season_ = false;
+                    match_manager_->ResetToMainMenu();
+                    renderer_.Particles().Clear();
+                    events_tracker_.Reset();
+                    frame_events_ = GameEvents{};
+                    game_feel_.Reset();
+                    renderer_.SetCarVisualTilts({});
                     menu_hud_.OpenSeasonHub();
                 } else if (moa == MatchOverAction::PlayHub) {
+                    lan_.Disconnect();
+                    active_match_is_lan_ = false;
+                    active_match_is_season_ = false;
+                    match_manager_->ResetToMainMenu();
+                    renderer_.Particles().Clear();
+                    events_tracker_.Reset();
+                    frame_events_ = GameEvents{};
+                    game_feel_.Reset();
+                    renderer_.SetCarVisualTilts({});
                     menu_hud_.OpenPlayHub();
                 }
             }

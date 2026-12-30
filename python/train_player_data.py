@@ -135,10 +135,11 @@ def load_rlpk_xz(
 def load_match_data_dir(
     data_dir: Path, *, include_mirror: bool = True
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Load all RLPD v1/v2 .rldata files into (obs_f32, act_idx_i64, sample_weights_f32)."""
+    """Load all RLPD v1/v2/v3 .rldata files into (obs_f32, act_idx_i64, sample_weights_f32)."""
     hdr_fmt = struct.Struct("<6I")
     rec_v1 = struct.Struct("<52f8f")
     rec_v2 = struct.Struct("<52f8fIHBBBbHf")
+    rec_v3_size = 320
 
     obs_list: List[np.ndarray] = []
     act_list: List[np.ndarray] = []
@@ -164,15 +165,16 @@ def load_match_data_dir(
             obs = arr[:, :52].copy()
             act = arr[:, 52:60].copy()
             w = np.full((n,), 1.5, dtype=np.float32)
-        elif ver == 2:
-            n = min(count, (len(raw) - 24) // rec_v2.size)
+        elif ver in (2, 3):
+            rec_sz = rec_v2.size if ver == 2 else rec_v3_size
+            n = min(count, (len(raw) - 24) // rec_sz)
             if n <= 0:
                 continue
             obs = np.empty((n, 52), dtype=np.float32)
             act = np.empty((n, 8), dtype=np.float32)
             w = np.ones((n,), dtype=np.float32)
             for i in range(n):
-                vals = rec_v2.unpack_from(raw, 24 + i * rec_v2.size)
+                vals = rec_v2.unpack_from(raw, 24 + i * rec_sz)
                 obs[i] = vals[:52]
                 act[i] = vals[52:60]
                 flags = vals[63]

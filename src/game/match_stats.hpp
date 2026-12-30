@@ -39,6 +39,15 @@ private:
     std::array<float, cfg::MAX_CARS> shot_cd_{};
     std::array<float, cfg::MAX_CARS> save_cd_{};
     std::array<float, cfg::MAX_CARS> aerial_cd_{};
+    std::array<float, cfg::MAX_CARS> clear_cd_{};
+    std::array<float, cfg::MAX_CARS> center_cd_{};
+    std::array<float, 2> team_shot_cd_{};
+    std::array<float, 2> team_save_cd_{};
+
+    std::array<int8_t, 2> last_team_touch_car_{{-1, -1}};
+    std::array<float, 2> last_team_touch_age_{{999.0f, 999.0f}};
+    std::array<int8_t, 2> prev_team_touch_car_{{-1, -1}};
+    std::array<float, 2> prev_team_touch_age_{{999.0f, 999.0f}};
 
     Vec3 pre_step_ball_pos_{};
     Vec3 pre_step_ball_vel_{};

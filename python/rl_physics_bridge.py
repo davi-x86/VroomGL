@@ -22,6 +22,7 @@ except ImportError:
 RL_OBS_DIM = 52
 RL_OBS_DIM_V2 = 64
 RL_OBS_DIM_V3 = 88
+RL_OBS_DIM_V4 = 104
 RL_ACT_CHANNELS = 8
 RL_ACT_LOGITS_DIM = 21
 RL_ACT_LOGITS_DIM_V2 = 90
@@ -201,6 +202,105 @@ class RLV4Stats(ctypes.Structure):
     ]
 
 
+class RLV6RewardWeights(ctypes.Structure):
+    _fields_ = [
+        ("w_goal", ctypes.c_float),
+        ("w_field_pos_delta", ctypes.c_float),
+        ("w_ball_vel_to_goal", ctypes.c_float),
+        ("w_save_boost", ctypes.c_float),
+        ("w_boost_pickup", ctypes.c_float),
+        ("w_speed_momentum", ctypes.c_float),
+        ("w_car_to_ball", ctypes.c_float),
+        ("w_straight_hb_pen", ctypes.c_float),
+        ("w_touch", ctypes.c_float),
+        ("w_first_touch", ctypes.c_float),
+        ("w_kickoff_win", ctypes.c_float),
+        ("w_shot", ctypes.c_float),
+        ("w_save", ctypes.c_float),
+        ("w_aerial_hit", ctypes.c_float),
+        ("w_demo", ctypes.c_float),
+        ("w_smart_flip", ctypes.c_float),
+    ]
+
+    def __init__(
+        self,
+        w_goal: float = 40.0,
+        w_field_pos_delta: float = 1.2,
+        w_ball_vel_to_goal: float = 0.05,
+        w_save_boost: float = 0.0015,
+        w_boost_pickup: float = 0.20,
+        w_speed_momentum: float = 0.0010,
+        w_car_to_ball: float = 0.008,
+        w_straight_hb_pen: float = 0.002,
+        w_touch: float = 0.50,
+        w_first_touch: float = 1.5,
+        w_kickoff_win: float = 1.0,
+        w_shot: float = 1.2,
+        w_save: float = 1.2,
+        w_aerial_hit: float = 0.8,
+        w_demo: float = 1.5,
+        w_smart_flip: float = 0.15,
+    ) -> None:
+        super().__init__(
+            w_goal=w_goal,
+            w_field_pos_delta=w_field_pos_delta,
+            w_ball_vel_to_goal=w_ball_vel_to_goal,
+            w_save_boost=w_save_boost,
+            w_boost_pickup=w_boost_pickup,
+            w_speed_momentum=w_speed_momentum,
+            w_car_to_ball=w_car_to_ball,
+            w_straight_hb_pen=w_straight_hb_pen,
+            w_touch=w_touch,
+            w_first_touch=w_first_touch,
+            w_kickoff_win=w_kickoff_win,
+            w_shot=w_shot,
+            w_save=w_save,
+            w_aerial_hit=w_aerial_hit,
+            w_demo=w_demo,
+            w_smart_flip=w_smart_flip,
+        )
+
+
+class RLV6Stats(ctypes.Structure):
+    _fields_ = [
+        ("episodes", ctypes.c_uint32),
+        ("goals_blue", ctypes.c_uint32),
+        ("goals_orange", ctypes.c_uint32),
+        ("shots", ctypes.c_uint32),
+        ("saves", ctypes.c_uint32),
+        ("epic_saves", ctypes.c_uint32),
+        ("aerial_hits", ctypes.c_uint32),
+        ("first_touches", ctypes.c_uint32),
+        ("kickoff_wins", ctypes.c_uint32),
+        ("demos", ctypes.c_uint32),
+        ("large_pads", ctypes.c_uint32),
+        ("small_pads", ctypes.c_uint32),
+        ("smart_flips", ctypes.c_uint32),
+        ("agent_steps", ctypes.c_uint32),
+        ("ground_steps", ctypes.c_uint32),
+        ("ground_hb_steps", ctypes.c_uint32),
+        ("empty_boost_steps", ctypes.c_uint32),
+        ("supersonic_steps", ctypes.c_uint32),
+        ("air_steps", ctypes.c_uint32),
+        ("kickoff_episodes", ctypes.c_uint32),
+        ("kickoff_ft_slot0", ctypes.c_uint32),
+        ("sum_boost", ctypes.c_float),
+        ("sum_speed_kmh", ctypes.c_float),
+        ("sum_abs_goal", ctypes.c_float),
+        ("sum_abs_field", ctypes.c_float),
+        ("sum_abs_b2g", ctypes.c_float),
+        ("sum_abs_save_boost", ctypes.c_float),
+        ("sum_abs_pickup", ctypes.c_float),
+        ("sum_abs_speed", ctypes.c_float),
+        ("sum_abs_c2b", ctypes.c_float),
+        ("sum_abs_hb_pen", ctypes.c_float),
+        ("sum_abs_touch", ctypes.c_float),
+        ("sum_abs_kickoff", ctypes.c_float),
+        ("sum_abs_events", ctypes.c_float),
+        ("sum_abs_flip", ctypes.c_float),
+    ]
+
+
 def find_library_path(explicit_path: Optional[Union[str, Path]] = None) -> Path:
     """Discover librl_physics_c.so via env var, build dirs, or repo root."""
     candidates: list[Path] = []
@@ -215,6 +315,7 @@ def find_library_path(explicit_path: Optional[Union[str, Path]] = None) -> Path:
     cwd = Path.cwd()
     rel_names = (
         Path("build/librl_physics_c.so"),
+        Path("build/linux/librl_physics_c.so"),
         Path("build-headless/librl_physics_c.so"),
         Path("librl_physics_c.so"),
     )
@@ -453,6 +554,87 @@ def load_library(lib_path: Optional[Union[str, Path]] = None) -> ctypes.CDLL:
         c_float_p,
     ]
     lib.rl_nn_eval_input_v3.restype = c_int32
+
+    lib.rl_get_lookup_table_90_v6.argtypes = [c_float_p]
+    lib.rl_get_lookup_table_90_v6.restype = None
+
+    lib.rl_world_action_mask_90.argtypes = [
+        c_void_p,
+        c_uint8,
+        c_uint8,
+        c_uint8_p,
+    ]
+    lib.rl_world_action_mask_90.restype = c_int32
+
+    lib.rl_nn_eval_input_v3_masked.argtypes = [
+        c_void_p,
+        c_float_p,
+        c_uint8_p,
+        c_uint8,
+        c_float,
+        ctypes.POINTER(c_uint32),
+        ctypes.POINTER(RLCarInput),
+        c_float_p,
+    ]
+    lib.rl_nn_eval_input_v3_masked.restype = c_int32
+
+    lib.rl_world_build_obs104.argtypes = [
+        c_void_p,
+        c_uint8,
+        c_float_p,
+        c_float_p,
+        c_float_p,
+    ]
+    lib.rl_world_build_obs104.restype = c_int32
+
+    lib.rl_batch_set_v6_reward_weights.argtypes = [
+        c_void_p,
+        ctypes.POINTER(RLV6RewardWeights),
+    ]
+    lib.rl_batch_set_v6_reward_weights.restype = c_int32
+
+    lib.rl_batch_pop_v6_stats.argtypes = [
+        c_void_p,
+        ctypes.POINTER(RLV6Stats),
+    ]
+    lib.rl_batch_pop_v6_stats.restype = c_int32
+
+    lib.rl_batch_reset_v6.argtypes = [c_void_p, c_float_p, c_uint8_p]
+    lib.rl_batch_reset_v6.restype = c_int32
+
+    lib.rl_batch_step_v6.argtypes = [
+        c_void_p,
+        c_float_p,
+        c_float_p,
+        c_uint8_p,
+        c_float_p,
+        c_uint8_p,
+        c_float_p,
+    ]
+    lib.rl_batch_step_v6.restype = c_int32
+
+    lib.rl_batch_step_scripted_v6.argtypes = [
+        c_void_p,
+        c_float_p,
+        c_uint8,
+        c_float_p,
+        c_uint8_p,
+        c_float_p,
+        c_uint8_p,
+        c_float_p,
+    ]
+    lib.rl_batch_step_scripted_v6.restype = c_int32
+
+    lib.rl_nn_eval_input_v4.argtypes = [
+        c_void_p,
+        c_float_p,
+        c_uint8_p,
+        c_float,
+        ctypes.POINTER(c_uint32),
+        ctypes.POINTER(RLCarInput),
+        c_float_p,
+    ]
+    lib.rl_nn_eval_input_v4.restype = c_int32
 
     _LIB_CACHE[resolved] = lib
     return lib
@@ -1115,6 +1297,47 @@ class RLNNPolicy:
             raise ValueError("rl_nn_eval_input_v3 failed (invalid policy version or obs)")
         return out
 
+    def eval_input_v3_masked(
+        self,
+        obs_88: Any,
+        mask_90: Optional[Any] = None,
+        use_v6_lut: bool = False,
+        temperature: float = 0.0,
+        rng_state: int = 0,
+    ) -> Tuple[RLCarInput, int, List[float]]:
+        h = self._require_handle()
+        obs_ptr, _keepalive = _obs_to_float_ptr(
+            obs_88, self._obs88_buf, dim=RL_OBS_DIM_V3
+        )
+        if mask_90 is None:
+            mask_ptr = ctypes.POINTER(ctypes.c_uint8)()
+            _mask_keep = None
+        else:
+            if HAS_NUMPY and isinstance(mask_90, np.ndarray):
+                m_arr = np.ascontiguousarray(mask_90, dtype=np.uint8)
+                mask_ptr = m_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+                _mask_keep = m_arr
+            else:
+                m_buf = (ctypes.c_uint8 * RL_ACT_LOGITS_DIM_V2)(*(int(x) for x in mask_90))
+                mask_ptr = m_buf
+                _mask_keep = m_buf
+        rng = ctypes.c_uint32(int(rng_state) & 0xFFFFFFFF)
+        out = RLCarInput()
+        act8 = (ctypes.c_float * RL_ACT_CHANNELS)()
+        rc = self._lib.rl_nn_eval_input_v3_masked(
+            h,
+            obs_ptr,
+            mask_ptr,
+            1 if use_v6_lut else 0,
+            float(temperature),
+            ctypes.byref(rng),
+            ctypes.byref(out),
+            act8,
+        )
+        if rc != 0:
+            raise ValueError("rl_nn_eval_input_v3_masked failed (invalid policy version or obs)")
+        return out, int(rng.value), [float(act8[i]) for i in range(RL_ACT_CHANNELS)]
+
 
 __all__ = [
     "BOT_BRONZE",
@@ -1147,6 +1370,9 @@ __all__ = [
     "RL_OBS_DIM",
     "RL_OBS_DIM_V2",
     "RL_OBS_DIM_V3",
+    "RL_OBS_DIM_V4",
+    "RLV6RewardWeights",
+    "RLV6Stats",
     "RL_TICK_RATE",
     "find_library_path",
     "load_library",

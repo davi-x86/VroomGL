@@ -73,9 +73,13 @@ def collect_bundle_files(repo_root: Path = REPO_ROOT) -> List[Path]:
         Path("python/train_player_data.py"),
         Path("python/train_v4_rocketsim.py"),
         Path("python/train_v5_foresight.py"),
+        Path("python/train_v6_master.py"),
+        Path("python/eval_v5_ablation.py"),
+        Path("python/analyze_match_v3.py"),
         Path("python/inspect_player_data.py"),
         Path("python/eval_policy.py"),
         Path("artifacts/rl_policy_v4_3_best.bin"),
+        Path("artifacts/rl_policy_v5_best.bin"),
         Path("tests/test_bridge.py"),
     )
     for rel in explicit_files:

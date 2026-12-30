@@ -248,13 +248,13 @@ CarInput BotController::ComputeInput(
         const nn::NNPolicy& policy = SharedNeuralPolicyStorage();
         if (policy.IsLoaded()) {
             bool ok = false;
-            if (policy.IsV2() || policy.IsV3()) {
-                // RepeatAction(4) = 30 Hz decision rate matching V4/V5 RocketSim training!
+            if (policy.IsV2() || policy.IsV3() || policy.IsV4()) {
+                // RepeatAction(4) = 30 Hz decision rate matching V4/V5/V6 training!
                 constexpr uint8_t kNnTickSkip = 4u;
                 if (nn_skip_counter_ == 0u) {
                     uint32_t rng = nn_rng_state_ ^ (static_cast<uint32_t>(car_index) * 2654435761u + 1u);
                     if (rng == 0u) rng = 0x9E3779B9u;
-                    if (policy.IsV3()) {
+                    if (policy.IsV3() || policy.IsV4()) {
                         const CarState* chosen_opp = nn::FindClosestOpponent(world, car);
                         const bool use_prev_vel =
                             (chosen_opp != nullptr) &&
@@ -263,16 +263,36 @@ CarInput BotController::ComputeInput(
                             !nn_prev_opp_demolished_ &&
                             (static_cast<int8_t>(chosen_opp->id) == nn_prev_opp_id_);
 
-                        std::array<float, nn::kObsDimV3> obs88{};
-                        nn::BuildCanonicalObs88(
-                            world,
-                            car_index,
-                            nn_prev_act_8_.data(),
-                            prediction,
-                            use_prev_vel ? &nn_opp_prev_vel_ : nullptr,
-                            obs88.data());
+                        if (policy.IsV4()) {
+                            std::array<float, nn::kObsDimV4> obs104{};
+                            nn::BuildCanonicalObs104(
+                                world,
+                                car_index,
+                                nn_prev_act_8_.data(),
+                                prediction,
+                                use_prev_vel ? &nn_opp_prev_vel_ : nullptr,
+                                obs104.data());
 
-                        // Update tracker right after building obs88 (for the next 30 Hz eval)
+                            std::array<uint8_t, nn::kActLogitsDimV2> mask90{};
+                            const bool prev_jump = (nn_prev_act_8_[5] > 0.5f);
+                            nn::ComputeActionMask90(car, prev_jump, mask90.data());
+
+                            ok = policy.EvaluateV4(
+                                obs104.data(), mask90.data(), 0.0f, rng, nn_cached_input_, nn_prev_act_8_.data());
+                        } else {
+                            std::array<float, nn::kObsDimV3> obs88{};
+                            nn::BuildCanonicalObs88(
+                                world,
+                                car_index,
+                                nn_prev_act_8_.data(),
+                                prediction,
+                                use_prev_vel ? &nn_opp_prev_vel_ : nullptr,
+                                obs88.data());
+                            // Phase 0A validated temp=0.0f beats 0.35f (53.7% H2H, 80.0% vs 78.0% League)
+                            ok = policy.EvaluateV3(obs88.data(), 0.0f, rng, nn_cached_input_, nn_prev_act_8_.data());
+                        }
+
+                        // Update tracker right after building obs (for the next 30 Hz eval)
                         if (chosen_opp != nullptr && !chosen_opp->is_demolished) {
                             nn_opp_prev_vel_ = chosen_opp->vel;
                             nn_prev_opp_id_ = static_cast<int8_t>(chosen_opp->id);
@@ -289,12 +309,10 @@ CarInput BotController::ComputeInput(
                             nn_prev_opp_demolished_ = false;
                             nn_has_opp_prev_vel_ = false;
                         }
-
-                        ok = policy.EvaluateV3(obs88.data(), 0.35f, rng, nn_cached_input_, nn_prev_act_8_.data());
                     } else {
                         std::array<float, nn::kObsDimV2> obs64{};
                         nn::BuildCanonicalObs64(world, car_index, nn_prev_act_8_.data(), obs64.data());
-                        ok = policy.EvaluateV2(obs64.data(), 0.35f, rng, nn_cached_input_, nn_prev_act_8_.data());
+                        ok = policy.EvaluateV2(obs64.data(), 0.0f, rng, nn_cached_input_, nn_prev_act_8_.data());
                     }
                     nn_rng_state_ = rng;
                 } else {
