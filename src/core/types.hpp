@@ -189,7 +189,8 @@ enum class FreePlayCommand : uint8_t {
     PassBall = 3,
     LaunchBall = 4,
     DefendShot = 5,
-    RollToWall = 6
+    RollToWall = 6,
+    ToggleBotAutoPilot = 7
 };
 
 struct FreePlaySettings {
@@ -199,6 +200,7 @@ struct FreePlaySettings {
     bool disable_goal_reset = false;
     bool show_controls_hud = true;
     Team player_team = Team::Blue;
+    bool bot_autopilot = false;
 
     constexpr bool operator==(const FreePlaySettings&) const noexcept = default;
 };

@@ -56,6 +56,9 @@ public:
     }
     [[nodiscard]] PhysicsSnapshot GetRenderSnapshot(float alpha) const noexcept;
     [[nodiscard]] const StepEvents& LastStepEvents() const noexcept;
+    [[nodiscard]] const CarInput& LastCarInput(uint8_t car_id) const noexcept {
+        return frame_inputs_[(car_id < cfg::MAX_CARS) ? car_id : 0u];
+    }
 
 private:
     void HandleKickoffReset() noexcept;

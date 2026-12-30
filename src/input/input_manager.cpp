@@ -489,6 +489,10 @@ void InputManager::ProcessEvent(const SDL_Event& ev, InputBindings& bindings) no
         case SDL_SCANCODE_5:
             freeplay_cmd_edge_ = FreePlayCommand::RollToWall;
             break;
+        case SDL_SCANCODE_6:
+        case SDL_SCANCODE_F8:
+            freeplay_cmd_edge_ = FreePlayCommand::ToggleBotAutoPilot;
+            break;
         default:
             break;
         }
