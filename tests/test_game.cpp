@@ -538,18 +538,18 @@ RL_TEST(Game_RumbleAllTenPowerUpsFunctional) {
         RL_ASSERT_NEAR(world.GetCar(1).pos.y, p0.y, 5.0f);
     }
 
-    // 8. Disruptor
+    // 8. Disruptor (forces uncontrollable infinite boost while active, even from 0 boost)
     {
         reset_case();
+        world.MutableCar(1).boost = 0.0f;
         state.rumble.slots[0].held_item = RumbleItem::Disruptor;
         std::array<CarInput, cfg::MAX_CARS> inputs{};
         inputs[0].use_item = true;
-        const float boost_before = world.GetCar(1).boost;
         step_rumble(inputs, 1);
         RL_ASSERT(world.GetCar(1).disruptor_active);
         inputs[0].use_item = false;
         step_rumble(inputs, 60);
-        RL_ASSERT(world.GetCar(1).boost < boost_before);
+        RL_ASSERT(world.GetCar(1).boost >= 99.0f);
         RL_ASSERT(world.GetCar(1).vel.Length() > 500.0f);
         // After 3.0s total, disruptor expires
         step_rumble(inputs, 310);

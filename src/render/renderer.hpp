@@ -109,6 +109,8 @@ private:
                            bool is_car_body = false,
                            int surface_mode = 0);
     void DrawBallIndicators(const BallState& ball, const HeatseekerState& hs, const Mat4& view_proj);
+    void DrawRumbleEffects(const PhysicsSnapshot& snap, const MatchState& match,
+                           const Mat4& view_proj, float time_sec) noexcept;
     void DrawScenePass(const PhysicsSnapshot& snap,
                        const MatchState& match,
                        const Camera& cam,
@@ -146,6 +148,13 @@ private:
     GpuMesh boost_base_;
     GpuMesh indicator_ring_;
     GpuMesh spikes_;
+    GpuMesh rumble_glove_;
+    GpuMesh rumble_boot_;
+    GpuMesh rumble_plunger_;
+    GpuMesh rumble_hook_;
+    GpuMesh rumble_magnet_;
+    GpuMesh rumble_ice_cage_;
+    GpuMesh rumble_cable_;
 
     DecalManager decals_;
     ParticleSystem particles_;

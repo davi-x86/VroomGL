@@ -2439,6 +2439,167 @@ MeshData GenerateRumbleSpikes() {
     return mesh;
 }
 
+MeshData GenerateRumbleBoxingGlove() {
+    MeshData mesh;
+    const Vec3 glove_red{0.94f, 0.14f, 0.10f};
+    const Vec3 glove_dark{0.68f, 0.08f, 0.06f};
+    const Vec3 cuff_white{0.95f, 0.95f, 0.98f};
+    const Vec3 metal_grey{0.58f, 0.62f, 0.68f};
+
+    // Metallic spring collar mount at rear (-X)
+    AddBox(mesh, {-24.0f, 0.0f, 0.0f}, {5.0f, 11.0f, 11.0f}, metal_grey);
+    // White padded wrist cuff
+    AddBox(mesh, {-12.0f, 0.0f, 0.0f}, {8.0f, 14.0f, 14.0f}, cuff_white);
+    // Main bulbous padded red fist (+X forward)
+    AddBox(mesh, {10.0f, 0.0f, 1.0f}, {18.0f, 19.0f, 17.0f}, glove_red);
+    AddBox(mesh, {26.0f, 0.0f, 1.0f}, {6.0f, 15.0f, 13.0f}, glove_red);
+    AddBox(mesh, {10.0f, 0.0f, -15.0f}, {14.0f, 14.0f, 3.0f}, glove_dark);
+    // Tucked thumb on +Y side
+    AddBox(mesh, {8.0f, 19.0f, -4.0f}, {11.0f, 6.0f, 8.0f}, glove_dark);
+    return mesh;
+}
+
+MeshData GenerateRumbleBoot() {
+    MeshData mesh;
+    const Vec3 leather{0.58f, 0.30f, 0.12f};
+    const Vec3 leather_hi{0.72f, 0.40f, 0.18f};
+    const Vec3 sole{0.14f, 0.12f, 0.10f};
+    const Vec3 metal{0.62f, 0.66f, 0.72f};
+
+    // Spring mount at heel (-X)
+    AddBox(mesh, {-22.0f, 0.0f, 4.0f}, {4.0f, 9.0f, 9.0f}, metal);
+    // Heavy rubber tread sole (bottom -Z)
+    AddBox(mesh, {2.0f, 0.0f, -14.0f}, {22.0f, 13.0f, 4.0f}, sole);
+    // Tall ankle shaft
+    AddBox(mesh, {-10.0f, 0.0f, 6.0f}, {11.0f, 12.0f, 17.0f}, leather);
+    // Vamp & reinforced toe cap (+X forward)
+    AddBox(mesh, {11.0f, 0.0f, -3.0f}, {14.0f, 12.5f, 8.5f}, leather_hi);
+    AddBox(mesh, {22.0f, 0.0f, -4.0f}, {5.0f, 11.0f, 7.0f}, leather);
+    return mesh;
+}
+
+MeshData GenerateRumblePlunger() {
+    MeshData mesh;
+    const Vec3 cup_red{0.94f, 0.16f, 0.16f};
+    const Vec3 rim_white{0.95f, 0.95f, 0.98f};
+    const Vec3 handle_mag{0.74f, 0.22f, 0.78f};
+
+    // Handle shaft behind cup (-X)
+    AddBox(mesh, {-18.0f, 0.0f, 0.0f}, {14.0f, 4.0f, 4.0f}, handle_mag);
+    // White collar
+    AddBox(mesh, {-3.0f, 0.0f, 0.0f}, {4.0f, 11.0f, 11.0f}, rim_white);
+    // Red suction cup dome (+X toward ball)
+    constexpr int kSeg = 14;
+    constexpr float kTwoPi = 6.28318530718f;
+    const Vec3 apex{-1.0f, 0.0f, 0.0f};
+    const float r_mid = 16.0f;
+    const float r_lip = 22.0f;
+    for (int i = 0; i < kSeg; ++i) {
+        const float a0 = kTwoPi * static_cast<float>(i) / static_cast<float>(kSeg);
+        const float a1 = kTwoPi * static_cast<float>(i + 1) / static_cast<float>(kSeg);
+        const Vec3 m0{8.0f, std::cos(a0) * r_mid, std::sin(a0) * r_mid};
+        const Vec3 m1{8.0f, std::cos(a1) * r_mid, std::sin(a1) * r_mid};
+        const Vec3 l0{16.0f, std::cos(a0) * r_lip, std::sin(a0) * r_lip};
+        const Vec3 l1{16.0f, std::cos(a1) * r_lip, std::sin(a1) * r_lip};
+        AddTriangle(mesh, apex, m0, m1, cup_red);
+        AddQuad(mesh, m0, l0, l1, m1, cup_red);
+        AddQuad(mesh, l0, m0, m1, l1, rim_white); // inner rim
+    }
+    return mesh;
+}
+
+MeshData GenerateRumbleGrappleHook() {
+    MeshData mesh;
+    const Vec3 steel{0.70f, 0.80f, 0.94f};
+    const Vec3 cyan_tip{0.20f, 0.76f, 1.00f};
+
+    // Central metallic shank along +X
+    AddBox(mesh, {-6.0f, 0.0f, 0.0f}, {16.0f, 4.5f, 4.5f}, steel);
+    AddBox(mesh, {12.0f, 0.0f, 0.0f}, {5.0f, 6.5f, 6.5f}, cyan_tip);
+
+    // 3 barbed anchor prongs flaring backward-outward from tip
+    constexpr float kTwoPi = 6.28318530718f;
+    for (int i = 0; i < 3; ++i) {
+        const float ang = kTwoPi * static_cast<float>(i) / 3.0f;
+        const Vec3 rad{0.0f, std::cos(ang), std::sin(ang)};
+        const Vec3 tang{0.0f, -std::sin(ang), std::cos(ang)};
+        const Vec3 base{10.0f, rad.y * 5.0f, rad.z * 5.0f};
+        const Vec3 elbow{-2.0f, rad.y * 20.0f, rad.z * 20.0f};
+        const Vec3 tip{-10.0f, rad.y * 16.0f, rad.z * 16.0f};
+        AddBox(mesh, (base + elbow) * 0.5f, {7.0f, 3.0f, 3.0f}, steel);
+        AddTriangle(mesh, elbow + tang * 3.5f, elbow - tang * 3.5f, tip, cyan_tip);
+        AddTriangle(mesh, base + tang * 3.0f, elbow + tang * 3.5f, elbow - tang * 3.5f, steel);
+    }
+    return mesh;
+}
+
+MeshData GenerateRumbleMagnet() {
+    MeshData mesh;
+    const Vec3 mag_orange{0.98f, 0.48f, 0.10f};
+    const Vec3 pole_gold{1.00f, 0.86f, 0.22f};
+
+    // Horseshoe U-shape open toward +X
+    AddBox(mesh, {-14.0f,  0.0f, 0.0f}, {5.0f, 18.0f, 5.0f}, mag_orange);
+    AddBox(mesh, { -1.0f,  13.0f, 0.0f}, {12.0f, 5.0f, 5.0f}, mag_orange);
+    AddBox(mesh, { -1.0f, -13.0f, 0.0f}, {12.0f, 5.0f, 5.0f}, mag_orange);
+    // Yellow/gold pole tips (+X)
+    AddBox(mesh, { 13.0f,  13.0f, 0.0f}, {4.5f, 5.2f, 5.2f}, pole_gold);
+    AddBox(mesh, { 13.0f, -13.0f, 0.0f}, {4.5f, 5.2f, 5.2f}, pole_gold);
+    return mesh;
+}
+
+MeshData GenerateRumbleIceCage() {
+    MeshData mesh;
+    const Vec3 ice_cyan{0.52f, 0.90f, 1.00f};
+    const Vec3 ice_white{0.88f, 0.98f, 1.00f};
+    constexpr float kBaseR = cfg::BALL_RADIUS * 0.96f;
+    constexpr float kTipR = cfg::BALL_RADIUS * 1.38f;
+
+    // 12 outward crystal spires in 3 rings
+    constexpr float kTwoPi = 6.28318530718f;
+    for (int ring = 0; ring < 3; ++ring) {
+        const float lat = (ring == 0) ? -0.58f : ((ring == 1) ? 0.0f : 0.58f);
+        const int count = (ring == 1) ? 6 : 4;
+        for (int i = 0; i < count; ++i) {
+            const float lon = kTwoPi * static_cast<float>(i) / static_cast<float>(count) +
+                              static_cast<float>(ring) * 0.55f;
+            const Vec3 dir{
+                std::cos(lat) * std::cos(lon),
+                std::cos(lat) * std::sin(lon),
+                std::sin(lat)
+            };
+            const Vec3 b = dir * kBaseR;
+            const Vec3 tip = dir * kTipR;
+            const Vec3 s1 = dir.Cross(std::fabs(dir.z) < 0.85f ? Vec3::UnitZ() : Vec3::UnitX())
+                                .NormalizedSafe(Vec3::UnitX()) * 22.0f;
+            const Vec3 s2 = dir.Cross(s1).NormalizedSafe(Vec3::UnitY()) * 22.0f;
+            const Vec3& col = ((i + ring) % 2 == 0) ? ice_cyan : ice_white;
+            AddTriangle(mesh, b + s1, b + s2, tip, col);
+            AddTriangle(mesh, b + s2, b - s1, tip, col);
+            AddTriangle(mesh, b - s1, b - s2, tip, col);
+            AddTriangle(mesh, b - s2, b + s1, tip, col);
+        }
+    }
+    return mesh;
+}
+
+MeshData GenerateRumbleCable(int segments) {
+    MeshData mesh;
+    const int segs = std::max(6, segments);
+    constexpr float kTwoPi = 6.28318530718f;
+    const Vec3 white{1.0f, 1.0f, 1.0f};
+    for (int i = 0; i < segs; ++i) {
+        const float a0 = kTwoPi * static_cast<float>(i) / static_cast<float>(segs);
+        const float a1 = kTwoPi * static_cast<float>(i + 1) / static_cast<float>(segs);
+        const Vec3 p00{0.0f, std::cos(a0), std::sin(a0)};
+        const Vec3 p01{0.0f, std::cos(a1), std::sin(a1)};
+        const Vec3 p10{1.0f, std::cos(a0), std::sin(a0)};
+        const Vec3 p11{1.0f, std::cos(a1), std::sin(a1)};
+        AddQuad(mesh, p00, p10, p11, p01, white);
+    }
+    return mesh;
+}
+
 MeshData GenerateUnitCube() {
     MeshData mesh;
     AddBox(mesh, Vec3::Zero(), Vec3{0.5f, 0.5f, 0.5f}, {1.0f, 1.0f, 1.0f});

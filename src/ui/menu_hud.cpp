@@ -98,6 +98,27 @@ const char* MenuHud::RumbleItemShort(RumbleItem item) noexcept {
     return "--";
 }
 
+namespace {
+
+Vec3 RumbleItemAccentColor(RumbleItem item) noexcept {
+    switch (item) {
+    case RumbleItem::Haymaker:      return {0.96f, 0.22f, 0.14f}; // Red / Dark Orange
+    case RumbleItem::Boot:          return {0.82f, 0.44f, 0.16f}; // Brown / Dark Orange
+    case RumbleItem::Plunger:       return {0.82f, 0.26f, 0.96f}; // Purple / Magenta
+    case RumbleItem::GrapplingHook: return {0.28f, 0.72f, 1.00f}; // Blue / Silver
+    case RumbleItem::Magnetizer:    return {1.00f, 0.74f, 0.16f}; // Yellow / Orange
+    case RumbleItem::Freeze:        return {0.42f, 0.92f, 1.00f}; // Light Blue / Cyan
+    case RumbleItem::Swapper:       return {0.20f, 0.94f, 0.56f}; // Green / Teal
+    case RumbleItem::Disruptor:     return {1.00f, 0.34f, 0.12f}; // Orange / Red
+    case RumbleItem::PowerHitter:   return {1.00f, 0.26f, 0.78f}; // Pink / Magenta
+    case RumbleItem::Spikes:        return {0.78f, 0.84f, 0.94f}; // Silver / Grey
+    case RumbleItem::None:          return {0.44f, 0.52f, 0.64f};
+    }
+    return {0.44f, 0.52f, 0.64f};
+}
+
+} // namespace
+
 const char* MenuHud::CarDisplayName(const MatchState& match, int8_t car_id) noexcept {
     if (car_id >= 0 && car_id < static_cast<int8_t>(cfg::MAX_CARS)) {
         const char* s = match.car_names[static_cast<size_t>(car_id)].data();
@@ -5323,6 +5344,66 @@ void MenuHud::DrawNameplates(BitmapFont& font,
         const auto& item = visible[idx];
         font.DrawTextCentered(item.sx, item.py, item.scale, item.name, 0.98f, 0.99f, 1.0f, 0.98f);
     }
+
+    // Off-screen Ball Indicator Arrow when in Car Cam (works in 1P & Split-Screen)
+    if (!cam.IsBallCam() && !is_replay && !snap.ball.is_exploded &&
+        (match.phase == MatchPhase::ActivePlay ||
+         match.phase == MatchPhase::KickoffCountdown ||
+         match.phase == MatchPhase::OvertimeCountdown)) {
+        const Vec3 bp = snap.ball.pos;
+        const float bcx = vp_mat.m[0] * bp.x + vp_mat.m[4] * bp.y + vp_mat.m[8] * bp.z + vp_mat.m[12];
+        const float bcy = vp_mat.m[1] * bp.x + vp_mat.m[5] * bp.y + vp_mat.m[9] * bp.z + vp_mat.m[13];
+        const float bcw = vp_mat.m[3] * bp.x + vp_mat.m[7] * bp.y + vp_mat.m[11] * bp.z + vp_mat.m[15];
+        const bool behind = (bcw <= 1.0f);
+        const float bndc_x = behind ? -bcx : (bcx / bcw);
+        const float bndc_y = behind ? -bcy : (bcy / bcw);
+        if (behind || std::fabs(bndc_x) > 0.94f || std::fabs(bndc_y) > 0.90f) {
+            const Vec3 fwd = (cam.Target() - cam.Position()).Normalized();
+            const Vec3 right = fwd.Cross(cam.Up()).Normalized();
+            const Vec3 up = right.Cross(fwd).Normalized();
+            const Vec3 to_ball = (bp - cam.Position()).Normalized();
+            float dx = to_ball.Dot(right);
+            float dy = -to_ball.Dot(up);
+            const float len = std::sqrt(dx * dx + dy * dy);
+            if (len > 1e-4f) {
+                dx /= len;
+                dy /= len;
+            } else {
+                dx = 0.0f;
+                dy = 1.0f;
+            }
+            const float hw = static_cast<float>(vp.w) * 0.5f;
+            const float hh = static_cast<float>(vp.h) * 0.5f;
+            const float margin = 48.0f * vp_scale;
+            const float rx = std::max(40.0f, hw - margin);
+            const float ry = std::max(40.0f, hh - margin);
+            const float tx = (std::fabs(dx) > 1e-4f) ? (rx / std::fabs(dx)) : 1e9f;
+            const float ty = (std::fabs(dy) > 1e-4f) ? (ry / std::fabs(dy)) : 1e9f;
+            const float t_edge = std::min(tx, ty);
+            const float ax = static_cast<float>(vp.x) + hw + dx * t_edge;
+            const float ay = static_cast<float>(vp.y) + hh + dy * t_edge;
+            const float r_badge = 15.0f * vp_scale;
+
+            sdf_ui_.DrawRoundedBox(ax - r_badge, ay - r_badge, r_badge * 2.0f, r_badge * 2.0f, r_badge, 0.0f,
+                                   {0.08f, 0.11f, 0.18f, 0.90f}, {0.04f, 0.06f, 0.12f, 0.92f},
+                                   {1.0f, 0.78f, 0.22f, 0.96f}, 2.4f * vp_scale, 3.0f * vp_scale);
+            sdf_ui_.Flush(&font);
+            const float tip_x = ax + dx * (r_badge + 10.0f * vp_scale);
+            const float tip_y = ay + dy * (r_badge + 10.0f * vp_scale);
+            const float px = -dy * 6.0f * vp_scale;
+            const float py = dx * 6.0f * vp_scale;
+            const float bx = ax + dx * (r_badge - 2.0f * vp_scale);
+            const float by = ay + dy * (r_badge - 2.0f * vp_scale);
+            font.DrawRect(std::min(tip_x, bx) - 2.0f, std::min(tip_y, by) - 2.0f,
+                          std::fabs(tip_x - bx) + 4.0f, std::fabs(tip_y - by) + 4.0f,
+                          1.0f, 0.82f, 0.25f, 0.95f);
+            (void)px;
+            (void)py;
+            font.DrawTextCentered(ax, ay - 4.0f * vp_scale, 0.92f * vp_scale,
+                                  "BALL", 1.0f, 0.96f, 0.85f, 0.98f);
+        }
+    }
+
     font.Flush();
     sdf_ui_.EndFrame(&font);
 }
@@ -5461,24 +5542,26 @@ void MenuHud::DrawSplitScreenPlayerHud(BitmapFont& font,
     // 4. Rumble item slot above Ball Cam badge (if Rumble mode)
     if (cfg.mode == GameMode::Rumble) {
         const RumbleCarSlot& slot = match.rumble.slots[car_id];
+        const RumbleItem show_item = (slot.active_item != RumbleItem::None) ? slot.active_item : slot.held_item;
         const float rw = 188.0f * s;
         const float rh = 44.0f * s;
         const float rx = lx;
         const float ry = ly - rh - 7.0f * s;
-        const bool ready = (slot.held_item != RumbleItem::None);
-        const float rr = ready ? 0.28f : 0.44f;
-        const float rg = ready ? 0.94f : 0.54f;
-        const float rb = ready ? 0.64f : 0.66f;
+        const bool ready = (slot.held_item != RumbleItem::None || slot.item_active);
+        const Vec3 icol = RumbleItemAccentColor(show_item);
+        const float rr = icol.x;
+        const float rg = icol.y;
+        const float rb = icol.z;
         sdf_ui_.DrawChamferBox(rx, ry, rw, rh, 7.0f * s, kSkewCard,
                                {0.06f, 0.10f, 0.17f, 0.90f}, {0.03f, 0.05f, 0.10f, 0.92f},
                                {rr, rg, rb, 0.92f}, 1.4f, ready ? 4.5f * s : 0.0f);
         sdf_ui_.DrawChamferBox(rx + 6.0f * s, ry + 6.0f * s, 34.0f * s, 32.0f * s, 4.0f * s, kSkewPill,
-                               {ready ? 0.16f : 0.10f, ready ? 0.44f : 0.15f, ready ? 0.72f : 0.22f, 0.95f},
-                               {ready ? 0.08f : 0.06f, ready ? 0.26f : 0.09f, ready ? 0.48f : 0.14f, 0.95f},
+                               {ready ? rr * 0.34f : 0.10f, ready ? rg * 0.34f : 0.15f, ready ? rb * 0.34f : 0.22f, 0.95f},
+                               {ready ? rr * 0.18f : 0.06f, ready ? rg * 0.18f : 0.09f, ready ? rb * 0.18f : 0.14f, 0.95f},
                                {rr, rg, rb, 0.80f}, 1.0f, 0.0f);
         font.DrawTextCentered(rx + 23.0f * s, ry + 16.0f * s, 1.25f * s,
-                              RumbleItemShort(slot.held_item), 1.0f, 0.95f, 0.45f, 1.0f);
-        font.DrawText(rx + 46.0f * s, ry + 9.0f * s, 1.15f * s, RumbleItemName(slot.held_item),
+                              RumbleItemShort(show_item), 1.0f, 0.96f, 0.88f, 1.0f);
+        font.DrawText(rx + 46.0f * s, ry + 9.0f * s, 1.15f * s, RumbleItemName(show_item),
                       ready ? 0.96f : 0.68f, ready ? 0.98f : 0.74f, 1.0f, 1.0f);
         const float bar_frac = slot.item_active
                                    ? std::clamp(slot.item_active_timer / 4.0f, 0.0f, 1.0f)
@@ -5929,12 +6012,14 @@ bool MenuHud::DrawHud(BitmapFont& font,
 
         if (cfg.mode == GameMode::Rumble) {
             const RumbleCarSlot& slot = match.rumble.slots[human_car_id];
+            const RumbleItem show_item = (slot.active_item != RumbleItem::None) ? slot.active_item : slot.held_item;
             const float rx = 20.0f;
             const float ry = h - 116.0f;
-            const bool ready = (slot.held_item != RumbleItem::None);
-            const float rr = ready ? 0.30f : 0.44f;
-            const float rg = ready ? 0.95f : 0.52f;
-            const float rb = ready ? 0.65f : 0.64f;
+            const bool ready = (slot.held_item != RumbleItem::None || slot.item_active);
+            const Vec3 icol = RumbleItemAccentColor(show_item);
+            const float rr = icol.x;
+            const float rg = icol.y;
+            const float rb = icol.z;
 
             sdf_ui_.DrawChamferBox(rx, ry, 236.0f, 58.0f, 8.0f, kSkewCard,
                                    {0.06f, 0.10f, 0.17f, 0.90f}, {0.03f, 0.05f, 0.10f, 0.92f},
@@ -5942,14 +6027,14 @@ bool MenuHud::DrawHud(BitmapFont& font,
 
             // Mini item badge box
             sdf_ui_.DrawChamferBox(rx + 9.0f, ry + 8.0f, 44.0f, 42.0f, 6.0f, kSkewPill,
-                                   {ready ? 0.16f : 0.10f, ready ? 0.44f : 0.15f, ready ? 0.72f : 0.22f, 0.95f},
-                                   {ready ? 0.08f : 0.06f, ready ? 0.26f : 0.09f, ready ? 0.48f : 0.14f, 0.95f},
+                                   {ready ? rr * 0.34f : 0.10f, ready ? rg * 0.34f : 0.15f, ready ? rb * 0.34f : 0.22f, 0.95f},
+                                   {ready ? rr * 0.18f : 0.06f, ready ? rg * 0.18f : 0.09f, ready ? rb * 0.18f : 0.14f, 0.95f},
                                    {rr, rg, rb, 0.85f}, 1.1f, 0.0f);
             font.DrawTextCentered(rx + 31.0f, ry + 22.0f, 1.5f,
-                                  RumbleItemShort(slot.held_item),
-                                  1.0f, 0.95f, 0.45f, 1.0f);
+                                  RumbleItemShort(show_item),
+                                  1.0f, 0.96f, 0.88f, 1.0f);
 
-            font.DrawText(rx + 62.0f, ry + 11.0f, 1.42f, RumbleItemName(slot.held_item),
+            font.DrawText(rx + 62.0f, ry + 11.0f, 1.42f, RumbleItemName(show_item),
                           ready ? 0.96f : 0.68f, ready ? 0.98f : 0.74f, 1.0f, 1.0f);
 
             float bar_frac = 0.0f;

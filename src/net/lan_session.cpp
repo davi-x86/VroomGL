@@ -832,7 +832,9 @@ void LanSession::BroadcastSnapshot(const PhysicsSnapshot& snap,
         wc.demos   = static_cast<uint8_t>(std::clamp(c.demos, 0, 255));
         wc.body_id = static_cast<uint8_t>(c.body);
         wc.rumble_item   = static_cast<uint8_t>(match.rumble.slots[i].held_item);
-        wc.rumble_active = match.rumble.slots[i].item_active ? 1u : 0u;
+        wc.rumble_active = static_cast<uint8_t>(
+            (match.rumble.slots[i].item_active ? 1u : 0u) |
+            (static_cast<uint8_t>(match.rumble.slots[i].active_item) << 1));
         PackLoadout(match.car_loadouts[i], wc.loadout);
         std::snprintf(wc.name, sizeof(wc.name), "%s", match.car_names[i].data());
     }
@@ -1018,7 +1020,9 @@ void LanSession::UpdateClient(float dt, const CarLoadout& local_loadout) noexcep
                 std::snprintf(client_match_state_.car_names[i].data(),
                               client_match_state_.car_names[i].size(), "%s", wc.name);
                 client_match_state_.rumble.slots[i].held_item = static_cast<RumbleItem>(wc.rumble_item);
-                client_match_state_.rumble.slots[i].item_active = (wc.rumble_active != 0);
+                client_match_state_.rumble.slots[i].item_active = ((wc.rumble_active & 1u) != 0);
+                client_match_state_.rumble.slots[i].active_item =
+                    static_cast<RumbleItem>(std::min<uint8_t>(wc.rumble_active >> 1, 10u));
             }
 
             client_curr_snap_ = ns;

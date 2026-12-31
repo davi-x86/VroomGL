@@ -73,6 +73,15 @@ namespace mesh_gen {
 // Rumble spikes cluster around car roof/front
 [[nodiscard]] MeshData GenerateRumbleSpikes();
 
+// Rumble 3D power-up tools & VFX meshes (+X forward)
+[[nodiscard]] MeshData GenerateRumbleBoxingGlove();
+[[nodiscard]] MeshData GenerateRumbleBoot();
+[[nodiscard]] MeshData GenerateRumblePlunger();
+[[nodiscard]] MeshData GenerateRumbleGrappleHook();
+[[nodiscard]] MeshData GenerateRumbleMagnet();
+[[nodiscard]] MeshData GenerateRumbleIceCage();
+[[nodiscard]] MeshData GenerateRumbleCable(int segments = 10);
+
 // Unit cube [-0.5, 0.5]^3
 [[nodiscard]] MeshData GenerateUnitCube();
 

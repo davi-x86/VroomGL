@@ -435,6 +435,20 @@ void ParticleSystem::EmitFromGameEvents(const PhysicsSnapshot& snap,
                 Spawn(wi.world_pos, dir * (280.0f + NextRand01() * 480.0f),
                       col, 11.0f + NextRand01() * 7.0f, 0.20f + NextRand01() * 0.14f);
             }
+            // Heavy floor landing dust ring
+            if (wi.is_floor && wi.impact_force > 380.0f) {
+                const int dust_n = std::clamp(static_cast<int>(wi.impact_force / 180.0f), 4, 9);
+                for (int k = 0; k < dust_n; ++k) {
+                    const float ang = (static_cast<float>(k) / static_cast<float>(dust_n)) * 6.2831853f +
+                                      NextRand01() * 0.4f;
+                    Vec3 radial{std::cos(ang), std::sin(ang), 0.22f + NextRand01() * 0.18f};
+                    const float shade = 0.74f + NextRand01() * 0.16f;
+                    SpawnSmoke(wi.world_pos + Vec3{0.0f, 0.0f, 6.0f},
+                               radial * (210.0f + NextRand01() * 190.0f),
+                               Vec3{shade, shade, shade * 0.96f},
+                               16.0f + NextRand01() * 10.0f, 0.30f + NextRand01() * 0.16f);
+                }
+            }
         }
     }
 
@@ -486,6 +500,10 @@ void ParticleSystem::EmitFromGameEvents(const PhysicsSnapshot& snap,
                 const float shade = 0.72f + NextRand01() * 0.14f;
                 SpawnSmoke(tire_pos, drift_vel, Vec3{shade, shade + 0.02f, shade + 0.05f},
                            14.0f + 12.0f * cf.drift_intensity, 0.32f + 0.18f * cf.drift_intensity);
+                if (cf.drift_intensity > 0.50f && NextRand01() < 0.35f) {
+                    Spawn(tire_pos, drift_vel * 1.4f + up * 90.0f,
+                          Vec3{1.0f, 0.78f, 0.32f}, 8.0f + NextRand01() * 5.0f, 0.14f);
+                }
             }
         }
     }

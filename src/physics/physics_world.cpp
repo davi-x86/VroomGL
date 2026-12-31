@@ -67,6 +67,7 @@ void PhysicsWorld::Reset(const MatchConfig& cfg) {
     num_cars_ = is_freeplay ? 1 : static_cast<uint8_t>(team_sz * 2);
     tick_count_ = 0;
     last_events_ = StepEvents{};
+    rumble_snapshot_ = RumbleState{};
     replay_buffer_.Clear();
 
     ball_ = BallState{};
@@ -361,6 +362,7 @@ PhysicsSnapshot PhysicsWorld::BuildSnapshot() const noexcept {
         }
     }
     snap.boost_pad_active_mask = mask;
+    snap.rumble = rumble_snapshot_;
     return snap;
 }
 

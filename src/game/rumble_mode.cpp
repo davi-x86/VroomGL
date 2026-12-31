@@ -94,7 +94,11 @@ void RumbleMode::RefreshDisruptorFlags(const MatchState& state, PhysicsWorld& wo
                 break;
             }
         }
-        world.MutableCar(i).disruptor_active = disrupted;
+        CarState& target_car = world.MutableCar(i);
+        target_car.disruptor_active = disrupted;
+        if (disrupted) {
+            target_car.boost = cfg::CAR_BOOST_MAX;
+        }
     }
 }
 
@@ -121,6 +125,7 @@ bool RumbleMode::TryActivateItem(
             ball.is_frozen = false;
             ball.frozen_timer = 0.0f;
             active_items_[car_idx] = RumbleItem::Plunger;
+            slot.active_item = RumbleItem::Plunger;
             slot.item_active = true;
             slot.item_active_timer = kPlungerDuration;
             slot.target_car_id = -1;
@@ -133,6 +138,7 @@ bool RumbleMode::TryActivateItem(
                 return false;
             }
             active_items_[car_idx] = RumbleItem::GrapplingHook;
+            slot.active_item = RumbleItem::GrapplingHook;
             slot.item_active = true;
             slot.item_active_timer = kGrappleDuration;
             slot.target_car_id = -1;
@@ -163,15 +169,22 @@ bool RumbleMode::TryActivateItem(
             ball.last_touch_team = car.team;
             ball.has_been_touched = true;
             active_items_[car_idx] = RumbleItem::None;
+            slot.active_item = RumbleItem::None;
             slot.item_active = false;
             slot.item_active_timer = 0.0f;
             slot.target_car_id = -1;
+            slot.fx_item = RumbleItem::Haymaker;
+            slot.fx_duration = 0.34f;
+            slot.fx_timer = 0.34f;
+            slot.fx_target_pos = ball.pos;
+            slot.fx_target_car_id = -1;
             return true;
         }
 
         case RumbleItem::Spikes: {
             car.has_spikes = true;
             active_items_[car_idx] = RumbleItem::Spikes;
+            slot.active_item = RumbleItem::Spikes;
             slot.item_active = true;
             slot.item_active_timer = kSpikesDuration;
             slot.target_car_id = -1;
@@ -189,6 +202,7 @@ bool RumbleMode::TryActivateItem(
 
         case RumbleItem::Magnetizer: {
             active_items_[car_idx] = RumbleItem::Magnetizer;
+            slot.active_item = RumbleItem::Magnetizer;
             slot.item_active = true;
             slot.item_active_timer = kMagnetizerDuration;
             slot.target_car_id = -2; // Sentinel for renderer Magnetizer aura VFX
@@ -256,9 +270,15 @@ bool RumbleMode::TryActivateItem(
                 }
             }
             active_items_[car_idx] = RumbleItem::None;
+            slot.active_item = RumbleItem::None;
             slot.item_active = false;
             slot.item_active_timer = 0.0f;
             slot.target_car_id = -1;
+            slot.fx_item = RumbleItem::Freeze;
+            slot.fx_duration = 0.45f;
+            slot.fx_timer = 0.45f;
+            slot.fx_target_pos = ball.pos;
+            slot.fx_target_car_id = -1;
             return true;
         }
 
@@ -275,9 +295,15 @@ bool RumbleMode::TryActivateItem(
             target.pos = tmp_pos;
             target.orient = tmp_orient;
             active_items_[car_idx] = RumbleItem::None;
+            slot.active_item = RumbleItem::None;
             slot.item_active = false;
             slot.item_active_timer = 0.0f;
             slot.target_car_id = -1;
+            slot.fx_item = RumbleItem::Swapper;
+            slot.fx_duration = 0.45f;
+            slot.fx_timer = 0.45f;
+            slot.fx_target_pos = car.pos;
+            slot.fx_target_car_id = target_id;
             return true;
         }
 
@@ -288,6 +314,7 @@ bool RumbleMode::TryActivateItem(
             }
             world.MutableCar(static_cast<uint8_t>(target_id)).disruptor_active = true;
             active_items_[car_idx] = RumbleItem::Disruptor;
+            slot.active_item = RumbleItem::Disruptor;
             slot.item_active = true;
             slot.item_active_timer = kDisruptorDuration;
             slot.target_car_id = target_id;
@@ -310,15 +337,22 @@ bool RumbleMode::TryActivateItem(
             target.pos.z += 2.0f;
             target.ang_vel += Vec3{2.5f, -3.0f, 4.0f};
             active_items_[car_idx] = RumbleItem::None;
+            slot.active_item = RumbleItem::None;
             slot.item_active = false;
             slot.item_active_timer = 0.0f;
             slot.target_car_id = -1;
+            slot.fx_item = RumbleItem::Boot;
+            slot.fx_duration = 0.34f;
+            slot.fx_timer = 0.34f;
+            slot.fx_target_pos = target.pos;
+            slot.fx_target_car_id = target_id;
             return true;
         }
 
         case RumbleItem::PowerHitter: {
             car.power_hitter_active = true;
             active_items_[car_idx] = RumbleItem::PowerHitter;
+            slot.active_item = RumbleItem::PowerHitter;
             slot.item_active = true;
             slot.item_active_timer = kPowerHitterDuration;
             slot.target_car_id = -1;
@@ -336,6 +370,7 @@ void RumbleMode::UpdateActiveItem(
     float dt) noexcept {
     if (!slot.item_active) {
         active_items_[car_idx] = RumbleItem::None;
+        slot.active_item = RumbleItem::None;
         return;
     }
 
@@ -356,6 +391,7 @@ void RumbleMode::UpdateActiveItem(
             car.power_hitter_active = false;
         }
         active_items_[car_idx] = RumbleItem::None;
+        slot.active_item = RumbleItem::None;
         return;
     }
 
@@ -383,6 +419,7 @@ void RumbleMode::UpdateActiveItem(
                 slot.item_active = false;
                 slot.item_active_timer = 0.0f;
                 active_items_[car_idx] = RumbleItem::None;
+                slot.active_item = RumbleItem::None;
                 return;
             }
             if (dist > 1e-3f) {
@@ -402,6 +439,7 @@ void RumbleMode::UpdateActiveItem(
                 slot.item_active = false;
                 slot.item_active_timer = 0.0f;
                 active_items_[car_idx] = RumbleItem::None;
+                slot.active_item = RumbleItem::None;
                 return;
             }
             if (ball.spiked_by_car_id < 0 &&
@@ -440,6 +478,7 @@ void RumbleMode::UpdateActiveItem(
                 slot.item_active_timer = 0.0f;
                 slot.target_car_id = -1;
                 active_items_[car_idx] = RumbleItem::None;
+                slot.active_item = RumbleItem::None;
             }
             break;
         }
@@ -466,6 +505,14 @@ void RumbleMode::PreStep(
     for (uint8_t i = 0; i < num_cars; ++i) {
         RumbleCarSlot& slot = state.rumble.slots[i];
         const CarState& car = world.GetCar(i);
+
+        if (slot.fx_timer > 0.0f) {
+            slot.fx_timer = std::max(0.0f, slot.fx_timer - dt);
+            if (slot.fx_timer <= 0.0f) {
+                slot.fx_item = RumbleItem::None;
+                slot.fx_target_car_id = -1;
+            }
+        }
 
         if (slot.item_active) {
             UpdateActiveItem(i, slot, world, dt);
@@ -512,6 +559,7 @@ void RumbleMode::PostStep(MatchState& state, PhysicsWorld& world) noexcept {
             slot.item_active = false;
             slot.item_active_timer = 0.0f;
             active_items_[i] = RumbleItem::None;
+            slot.active_item = RumbleItem::None;
             continue;
         }
 
@@ -529,6 +577,7 @@ void RumbleMode::PostStep(MatchState& state, PhysicsWorld& world) noexcept {
                 slot.item_active = false;
                 slot.item_active_timer = 0.0f;
                 active_items_[i] = RumbleItem::None;
+                slot.active_item = RumbleItem::None;
             }
         }
     }
