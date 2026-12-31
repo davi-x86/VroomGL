@@ -2206,6 +2206,7 @@ RL_TEST(Platform_DefaultResolutionScaleAndFboBypassBudget) {
     SDL_GL_DeleteContext(ctx);
     SDL_DestroyWindow(win);
     SDL_Quit();
+}
 
 #include "net/lan_session.hpp"
 #include <thread>
