@@ -46,6 +46,8 @@ public:
     void ResetReplay(const PhysicsSnapshot& snap, int8_t scorer_car_id, Team scoring_team) noexcept;
     void UpdateReplay(float dt, const PhysicsSnapshot& snap, int8_t scorer_car_id,
                       Team scoring_team, float replay_progress) noexcept;
+    void ResetDirector(const PhysicsSnapshot& snap) noexcept;
+    void UpdateDirector(float dt, const PhysicsSnapshot& snap) noexcept;
     void SetMenuOrbit(float time_sec) noexcept;
     void SetMainMenuHero(float time_sec, const Vec3& car_pos) noexcept;
     void SetGarageTurntable(float time_sec, const Vec3& car_pos) noexcept;

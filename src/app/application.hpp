@@ -112,6 +112,7 @@ private:
     uint8_t prev_training_shot_index_ = 0;
     float prev_training_shot_timer_ = 0.0f;
     bool replay_goal_fx_fired_ = false;
+    int spectator_cam_mode_ = -1; // -1 = Director Cam, 0..num_cars-1 = Follow Car
 };
 
 } // namespace rl

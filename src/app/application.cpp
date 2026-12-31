@@ -58,7 +58,9 @@ std::string Application::SerializeSettings(const UserSettings& s) {
         << "cam_stiffness=" << s.camera.stiffness << "\n"
         << "local_players=" << static_cast<int>(s.local_players) << "\n"
         << "split_layout=" << static_cast<int>(s.split_layout) << "\n"
-        << "local_team_split=" << static_cast<int>(s.local_team_split) << "\n";
+        << "local_team_split=" << static_cast<int>(s.local_team_split) << "\n"
+        << "spectator_mode=" << (s.spectator_mode ? 1 : 0) << "\n"
+        << "spectator_orange_difficulty=" << static_cast<int>(s.spectator_orange_difficulty) << "\n";
     for (size_t i = 0; i < InputManager::NUM_BINDABLE_ACTIONS; ++i) {
         const ControlBind* b = InputManager::GetBindSlot(s.bindings, i);
         oss << "bind_" << i << "_sc=" << (b ? b->scancode : 0) << "\n"
@@ -226,6 +228,13 @@ bool Application::DeserializeSettings(const std::string& text, UserSettings& out
             } else if (key == "local_team_split") {
                 int ts = std::clamp(std::stoi(val), 0, 1);
                 out.local_team_split = static_cast<LocalTeamSplit>(ts);
+                parsed_any = true;
+            } else if (key == "spectator_mode") {
+                out.spectator_mode = (std::stoi(val) != 0);
+                parsed_any = true;
+            } else if (key == "spectator_orange_difficulty") {
+                int d = std::clamp(std::stoi(val), 0, static_cast<int>(BotDifficulty::Neural));
+                out.spectator_orange_difficulty = static_cast<BotDifficulty>(d);
                 parsed_any = true;
             } else if (key.rfind("bind_", 0) == 0) {
                 auto pos = key.find('_', 5);
@@ -534,11 +543,18 @@ void Application::StartNewMatch() {
     cfg.random_seed = entropy ^ 0xA5A51337u;
     cfg.human_team = ((entropy & 1u) != 0u) ? Team::Orange : Team::Blue;
     cfg.match_duration_sec = cfg::SOCCAR_MATCH_SECONDS;
-    cfg.num_local_players = std::clamp<uint8_t>(settings_.local_players, 1u,
-                                                static_cast<uint8_t>(cfg::MAX_LOCAL_PLAYERS));
+    cfg.spectator_mode = settings_.spectator_mode;
+    if (settings_.spectator_mode) {
+        cfg.num_local_players = 1u;
+        cfg.separate_orange_difficulty = true;
+        cfg.orange_bot_difficulty = settings_.spectator_orange_difficulty;
+    } else {
+        cfg.num_local_players = std::clamp<uint8_t>(settings_.local_players, 1u,
+                                                    static_cast<uint8_t>(cfg::MAX_LOCAL_PLAYERS));
+    }
     cfg.local_team_split = settings_.local_team_split;
 
-    match_manager_->SetHumanControlled(true);
+    match_manager_->SetHumanControlled(!settings_.spectator_mode);
     settings_.player_loadouts[0] = settings_.loadout;
     match_manager_->SetHumanLoadouts(settings_.player_loadouts);
     match_manager_->StartMatch(cfg);
@@ -547,13 +563,16 @@ void Application::StartNewMatch() {
     frame_events_ = GameEvents{};
     game_feel_.Reset();
     renderer_.SetCarVisualTilts({});
+    spectator_cam_mode_ = -1;
 
     const PhysicsSnapshot snap = match_manager_->GetRenderSnapshot(1.0f);
     const uint8_t num_local = match_manager_->NumLocalPlayers();
     for (uint8_t p = 0; p < cfg::MAX_LOCAL_PLAYERS; ++p) {
         cameras_[p].SetSettings(settings_.camera);
         cameras_[p].SetBallCam(true);
-        if (p < num_local) {
+        if (settings_.spectator_mode && p == 0u) {
+            cameras_[0].ResetDirector(snap);
+        } else if (p < num_local) {
             const uint8_t cid = match_manager_->HumanCarId(p);
             if (cid < snap.num_cars) {
                 cameras_[p].Reset(snap.cars[cid].pos, snap.cars[cid].orient, snap.ball.pos);
@@ -798,14 +817,42 @@ int Application::Run() {
             break;
         }
 
-        // Handle edge-triggered toggles (independent ball cam per active local player)
+        // Handle edge-triggered toggles (independent ball cam per active local player, or spectator cam)
         const uint8_t active_players = match_manager_->NumLocalPlayers();
         const bool lan_client_active = lan_.IsClientInMatch() && lan_.HasClientSnapshot();
+        const bool is_spectating = !lan_client_active && !match_manager_->IsHumanControlled() &&
+                                   match_manager_->Config().mode != GameMode::FreePlay &&
+                                   match_manager_->Config().mode != GameMode::TrainingPack &&
+                                   match_manager_->State().phase != MatchPhase::MainMenu;
         const bool allow_cam_toggle = !menu_hud_.IsMenuOpen() && !menu_hud_.IsLoading();
-        for (uint8_t p = 0; p < active_players && p < cfg::MAX_LOCAL_PLAYERS; ++p) {
-            const uint8_t eff_local = (lan_client_active || active_match_is_lan_) ? 1u : active_players;
-            if (input_.ConsumePlayerBallCamToggle(p, eff_local) && allow_cam_toggle) {
-                cameras_[p].ToggleBallCam();
+        if (is_spectating && allow_cam_toggle) {
+            const int n_cars = static_cast<int>(match_manager_->World().NumCars());
+            const int n_modes = n_cars + 1; // -1 (Director) .. n_cars - 1
+            if (input_.ConsumeMenuRight()) {
+                int idx = spectator_cam_mode_ + 1;
+                idx = (idx + 1) % n_modes;
+                spectator_cam_mode_ = idx - 1;
+                audio_.TriggerUiToggle();
+            } else if (input_.ConsumeMenuLeft()) {
+                int idx = spectator_cam_mode_ + 1;
+                idx = (idx + n_modes - 1) % n_modes;
+                spectator_cam_mode_ = idx - 1;
+                audio_.TriggerUiToggle();
+            }
+            if (input_.ConsumePlayerBallCamToggle(0u, 1u)) {
+                if (spectator_cam_mode_ < 0 && n_cars > 0) {
+                    spectator_cam_mode_ = 0;
+                    cameras_[0].SetBallCam(true);
+                } else {
+                    cameras_[0].ToggleBallCam();
+                }
+            }
+        } else {
+            for (uint8_t p = 0; p < active_players && p < cfg::MAX_LOCAL_PLAYERS; ++p) {
+                const uint8_t eff_local = (lan_client_active || active_match_is_lan_) ? 1u : active_players;
+                if (input_.ConsumePlayerBallCamToggle(p, eff_local) && allow_cam_toggle) {
+                    cameras_[p].ToggleBallCam();
+                }
             }
         }
         const bool skip_replay_edge = input_.ConsumeSkipReplay();
@@ -1296,9 +1343,22 @@ int Application::Run() {
             continue;
         }
 
-        const uint8_t render_hid = is_lan_client_view ? lan_.ClientAssignedCarId() : match_manager_->HumanCarId(0);
+        const bool is_spectating_view =
+            !is_lan_client_view &&
+            !match_manager_->IsHumanControlled() &&
+            active_cfg.mode != GameMode::FreePlay &&
+            active_cfg.mode != GameMode::TrainingPack &&
+            match_state.phase != MatchPhase::MainMenu;
+        const uint8_t render_hid = is_lan_client_view
+                                       ? lan_.ClientAssignedCarId()
+                                       : (is_spectating_view
+                                              ? ((spectator_cam_mode_ >= 0 && spectator_cam_mode_ < render_snap.num_cars)
+                                                     ? static_cast<uint8_t>(spectator_cam_mode_)
+                                                     : uint8_t{0xFFu})
+                                              : match_manager_->HumanCarId(0));
         const bool is_match_over = (match_state.phase == MatchPhase::MatchOver);
         const bool use_splitscreen = (active_players >= 2u) &&
+                                     !is_spectating_view &&
                                      !active_match_is_lan_ &&
                                      !is_lan_client_view &&
                                      (match_state.phase != MatchPhase::MainMenu) &&
@@ -1437,6 +1497,13 @@ int Application::Run() {
                     cameras_[p].Update(frame_dt_f, render_snap.cars[cid], render_snap.ball.pos);
                 }
             }
+        } else if (is_spectating_view && spectator_cam_mode_ < 0) {
+            if (phase_changed &&
+                (match_state.phase == MatchPhase::KickoffCountdown ||
+                 match_state.phase == MatchPhase::OvertimeCountdown)) {
+                cameras_[0].ResetDirector(render_snap);
+            }
+            cameras_[0].UpdateDirector(frame_dt_f, render_snap);
         } else if (render_hid < render_snap.num_cars) {
             if (phase_changed &&
                 (match_state.phase == MatchPhase::KickoffCountdown ||

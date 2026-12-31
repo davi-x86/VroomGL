@@ -45,7 +45,10 @@ void MatchManager::StartMatch(const MatchConfig& cfg) {
     config_ = cfg;
     config_.team_size = std::clamp<uint8_t>(cfg.team_size, 1, 3);
     const bool is_solo = (config_.mode == GameMode::FreePlay || config_.mode == GameMode::TrainingPack);
-    num_local_players_ = is_solo
+    if (config_.spectator_mode && !is_solo) {
+        human_controlled_ = false;
+    }
+    num_local_players_ = (is_solo || !human_controlled_)
                              ? 1u
                              : std::clamp<uint8_t>(cfg.num_local_players, 1u,
                                                    static_cast<uint8_t>(cfg::MAX_LOCAL_PLAYERS));
@@ -62,6 +65,11 @@ void MatchManager::StartMatch(const MatchConfig& cfg) {
     }
 
     car_difficulties_.fill(config_.bot_difficulty);
+    if (config_.separate_orange_difficulty && !is_solo) {
+        for (uint8_t i = config_.team_size; i < cfg::MAX_CARS; ++i) {
+            car_difficulties_[i] = config_.orange_bot_difficulty;
+        }
+    }
     last_step_events_ = StepEvents{};
     stats_tracker_.Reset();
     state_ = MatchState{};
@@ -160,9 +168,16 @@ void MatchManager::StartMatch(const MatchConfig& cfg) {
     for (auto& bot : bots_) {
         bot.Reset();
     }
-    if (config_.bot_difficulty == BotDifficulty::Neural) {
+    const bool need_neural_ssl =
+        (config_.bot_difficulty == BotDifficulty::Neural) ||
+        (config_.separate_orange_difficulty && config_.orange_bot_difficulty == BotDifficulty::Neural);
+    const bool need_neural_pro =
+        (config_.bot_difficulty == BotDifficulty::NeuralPro) ||
+        (config_.separate_orange_difficulty && config_.orange_bot_difficulty == BotDifficulty::NeuralPro);
+    if (need_neural_ssl) {
         (void)BotController::LoadNeuralPolicy();
-    } else if (config_.bot_difficulty == BotDifficulty::NeuralPro) {
+    }
+    if (need_neural_pro) {
         (void)BotController::LoadNeuralProPolicy();
     }
     predictor_.Invalidate();
@@ -581,9 +596,16 @@ void MatchManager::HandleKickoffReset() noexcept {
     for (auto& bot : bots_) {
         bot.Reset();
     }
-    if (config_.bot_difficulty == BotDifficulty::Neural) {
+    const bool need_neural_ssl =
+        (config_.bot_difficulty == BotDifficulty::Neural) ||
+        (config_.separate_orange_difficulty && config_.orange_bot_difficulty == BotDifficulty::Neural);
+    const bool need_neural_pro =
+        (config_.bot_difficulty == BotDifficulty::NeuralPro) ||
+        (config_.separate_orange_difficulty && config_.orange_bot_difficulty == BotDifficulty::NeuralPro);
+    if (need_neural_ssl) {
         (void)BotController::LoadNeuralPolicy();
-    } else if (config_.bot_difficulty == BotDifficulty::NeuralPro) {
+    }
+    if (need_neural_pro) {
         (void)BotController::LoadNeuralProPolicy();
     }
     predictor_.Invalidate();
