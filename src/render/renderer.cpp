@@ -298,6 +298,8 @@ bool Renderer::Initialize(int window_w, int window_h, float resolution_scale) {
     unit_sphere_.Upload(mesh_gen::GenerateUnitSphere(1));
     boost_base_.Upload(mesh_gen::GenerateBoostPadBase(20));
     indicator_ring_.Upload(mesh_gen::GenerateFlatRing(0.84f, 1.0f, 32));
+    car_shadow_disc_.Upload(mesh_gen::GenerateFlatRing(0.0f, 1.0f, 20));
+    hitbox_wireframe_.Upload(mesh_gen::GenerateUnitCubeWireframe());
     spikes_.Upload(mesh_gen::GenerateRumbleSpikes());
     rumble_glove_.Upload(mesh_gen::GenerateRumbleBoxingGlove());
     rumble_boot_.Upload(mesh_gen::GenerateRumbleBoot());
@@ -363,6 +365,8 @@ void Renderer::Shutdown() noexcept {
     unit_sphere_.Destroy();
     boost_base_.Destroy();
     indicator_ring_.Destroy();
+    car_shadow_disc_.Destroy();
+    hitbox_wireframe_.Destroy();
     spikes_.Destroy();
     rumble_glove_.Destroy();
     rumble_boot_.Destroy();
@@ -1014,6 +1018,55 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
     // Circular Ball Indicators on floor & nearest wall/ceiling
     if (!hide_exploded_ball) {
         DrawBallIndicators(snap.ball, snap.heatseeker, view_proj);
+    }
+
+    // Car Ground Shadows (#2) — projected onto arena floor (Z = 2.0) with altitude fade
+    for (uint8_t i = 0; i < snap.num_cars && i < cfg::MAX_CARS; ++i) {
+        const CarState& c = snap.cars[i];
+        if (c.is_demolished) {
+            continue;
+        }
+        const float h_frac = std::clamp((c.pos.z - cfg::CAR_RESTING_Z) / 1100.0f, 0.0f, 1.0f);
+        const float alpha = 0.50f * (1.0f - h_frac * 0.78f);
+        if (alpha <= 0.04f) {
+            continue;
+        }
+        const float sc = 1.0f - h_frac * 0.32f;
+        const Vec3 fwd = c.orient.ToMat3().Forward();
+        const float yaw = std::atan2(fwd.y, fwd.x);
+        const Mat4 sh_m = Mat4::FromTransform(
+            {c.pos.x, c.pos.y, 2.0f},
+            Quat::FromAxisAngle(Vec3::UnitZ(), yaw),
+            {70.0f * sc, 48.0f * sc, 1.0f});
+        DrawMeshTransform(car_shadow_disc_, sh_m, view_proj,
+                          {0.01f, 0.02f, 0.03f}, {0.0f, 0.0f, 0.0f}, alpha);
+    }
+
+    // FreePlay / Training Hitbox 3D Wireframe (#9)
+    if (show_hitbox_overlay_) {
+        for (uint8_t i = 0; i < snap.num_cars && i < cfg::MAX_CARS; ++i) {
+            const CarState& c = snap.cars[i];
+            if (c.is_demolished) {
+                continue;
+            }
+            const CarHitboxSpec hb = GetCarHitbox(c.body);
+            const Mat3 basis = c.orient.ToMat3();
+            const Vec3 center = c.pos + basis.Forward() * hb.offset.x + basis.Up() * hb.offset.z;
+            const Mat4 hb_m = Mat4::FromTransform(center, c.orient, hb.size);
+            const Vec3 hb_col = (c.team == Team::Blue) ? Vec3{0.25f, 0.88f, 1.0f} : Vec3{1.0f, 0.62f, 0.22f};
+            DrawMeshTransform(hitbox_wireframe_, hb_m, view_proj, hb_col, hb_col * 0.85f, 0.85f, GL_LINES);
+        }
+    }
+
+    // FreePlay / Training Ball Trajectory Preview (#5 Predictdator)
+    if (!hide_exploded_ball && traj_count_ >= 2) {
+        for (size_t k = 0; k < traj_count_; ++k) {
+            const float t = static_cast<float>(k) / static_cast<float>(traj_count_ - 1);
+            const float r = 11.0f * (1.0f - 0.35f * t);
+            const Mat4 pt_m = Mat4::FromTranslationScale(traj_points_[k], {r, r, r});
+            const Vec3 col = Vec3::Lerp({0.25f, 0.95f, 1.0f}, {1.0f, 0.72f, 0.22f}, t);
+            DrawMeshTransform(unit_sphere_, pt_m, view_proj, col, col * 0.75f, 0.78f * (1.0f - 0.45f * t));
+        }
     }
 
     // Fixed-pool instanced particles

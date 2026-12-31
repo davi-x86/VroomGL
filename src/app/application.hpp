@@ -112,7 +112,24 @@ private:
     uint8_t prev_training_shot_index_ = 0;
     float prev_training_shot_timer_ = 0.0f;
     bool replay_goal_fx_fired_ = false;
+    bool replay_director_cam_ = false;
     int spectator_cam_mode_ = -1; // -1 = Director Cam, 0..num_cars-1 = Follow Car
+
+    struct FreeplayCheckpoint {
+        bool valid = false;
+        Vec3 car_pos{};
+        Quat car_orient = Quat::Identity();
+        Vec3 car_vel{};
+        Vec3 car_ang_vel{};
+        float car_boost = 100.0f;
+        Vec3 ball_pos{};
+        Vec3 ball_vel{};
+        Vec3 ball_ang_vel{};
+    } fp_checkpoint_{};
+    bool prev_fp_save_ = false;
+    bool prev_fp_load_ = false;
+    bool prev_fp_hitbox_ = false;
+    bool prev_fp_traj_ = false;
 };
 
 } // namespace rl

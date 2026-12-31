@@ -90,7 +90,8 @@ enum class GameMode : uint8_t {
 enum class TrainingPackCategory : uint8_t {
     Striker = 0,
     Goalie = 1,
-    Aerial = 2
+    Aerial = 2,
+    AirDribble = 3
 };
 
 enum class TrainingCommand : uint8_t {
@@ -116,6 +117,8 @@ struct TrainingPackState {
     bool pack_finished = false;
     bool goalie_saved = false;
     float goalie_hold_timer = 0.0f;
+    bool variance_enabled = false;
+    uint32_t variance_seed = 1337u;
 };
 
 struct CameraSettings {
@@ -207,6 +210,8 @@ struct FreePlaySettings {
     bool show_controls_hud = true;
     Team player_team = Team::Blue;
     bool bot_autopilot = false;
+    bool show_hitbox = false;
+    bool show_ball_trajectory = false;
 
     constexpr bool operator==(const FreePlaySettings&) const noexcept = default;
 };
@@ -546,6 +551,20 @@ struct ArenaConfig {
     float goal_post_radius = cfg::GOAL_POST_RADIUS;
 };
 
+enum class MutatorGravity : uint8_t { Normal = 0, Low = 1, Heavy = 2 };
+enum class MutatorBoost : uint8_t { Normal = 0, Unlimited = 1, AutoRecharge = 2 };
+enum class MutatorBall : uint8_t { Normal = 0, SuperBouncy = 1, Heavy = 2 };
+enum class MutatorGameSpeed : uint8_t { Normal = 0, Turbo = 1, SlowMo = 2 };
+
+struct MutatorSettings {
+    MutatorGravity gravity = MutatorGravity::Normal;
+    MutatorBoost boost = MutatorBoost::Normal;
+    MutatorBall ball = MutatorBall::Normal;
+    MutatorGameSpeed speed = MutatorGameSpeed::Normal;
+
+    constexpr bool operator==(const MutatorSettings&) const noexcept = default;
+};
+
 struct MatchConfig {
     GameMode mode = GameMode::Soccar;
     uint8_t team_size = 1; // 1, 2, or 3
@@ -553,6 +572,7 @@ struct MatchConfig {
     uint32_t random_seed = 1337u;
     float match_duration_sec = cfg::SOCCAR_MATCH_SECONDS;
     FreePlaySettings freeplay{};
+    MutatorSettings mutators{};
     TrainingPackCategory training_category = TrainingPackCategory::Striker;
     Team human_team = Team::Blue;
     uint8_t num_local_players = 1; // 1..4 local splitscreen human players
@@ -669,6 +689,7 @@ struct UserSettings {
     LocalTeamSplit local_team_split = LocalTeamSplit::Versus;
     bool spectator_mode = false;
     BotDifficulty spectator_orange_difficulty = BotDifficulty::NeuralPro;
+    MutatorSettings mutators{};
 };
 
 static_assert(std::is_trivially_copyable_v<ViewportRect>, "ViewportRect must be trivially copyable");

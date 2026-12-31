@@ -78,6 +78,7 @@ public:
     [[nodiscard]] ControllerType ControllerTypeForPlayer(uint8_t player_idx, uint8_t num_local_players = 1) const noexcept;
     [[nodiscard]] SDL_GameController* ControllerHandleForPlayer(uint8_t player_idx, uint8_t num_local_players) const noexcept;
     [[nodiscard]] const char* InputSourceLabel(uint8_t player_idx, uint8_t num_local_players) const noexcept;
+    [[nodiscard]] const CarInput& LastPlayer1Input() const noexcept { return last_p1_input_; }
     [[nodiscard]] bool LastInputWasGamepad() const noexcept { return HasController() && last_input_gamepad_; }
     [[nodiscard]] static const char* ControllerTypeName(ControllerType type) noexcept;
     [[nodiscard]] static ControllerType DetectControllerTypeFromName(const char* name) noexcept;
@@ -172,6 +173,7 @@ private:
     bool prev_fp_right_down_ = false;
     bool prev_fp_down_down_ = false;
     bool prev_fp_left_down_ = false;
+    mutable CarInput last_p1_input_{};
 };
 
 } // namespace rl

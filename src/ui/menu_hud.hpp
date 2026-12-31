@@ -59,7 +59,8 @@ enum class MenuAction : uint8_t {
     StartSeasonMatch = 18,
     SeasonChanged = 19,
     StartLanMatch = 20,
-    LanDisconnect = 21
+    LanDisconnect = 21,
+    StartAirDribblePack = 22
 };
 
 enum class MatchOverAction : uint8_t {

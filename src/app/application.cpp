@@ -543,6 +543,7 @@ void Application::StartNewMatch() {
     cfg.random_seed = entropy ^ 0xA5A51337u;
     cfg.human_team = ((entropy & 1u) != 0u) ? Team::Orange : Team::Blue;
     cfg.match_duration_sec = cfg::SOCCAR_MATCH_SECONDS;
+    cfg.mutators = settings_.mutators;
     cfg.spectator_mode = settings_.spectator_mode;
     if (settings_.spectator_mode) {
         cfg.num_local_players = 1u;
@@ -847,6 +848,11 @@ int Application::Run() {
                     cameras_[0].ToggleBallCam();
                 }
             }
+        } else if (match_manager_->State().phase == MatchPhase::ReplayPlayback && allow_cam_toggle) {
+            if (input_.ConsumePlayerBallCamToggle(0u, 1u)) {
+                replay_director_cam_ = !replay_director_cam_;
+                audio_.TriggerUiToggle();
+            }
         } else {
             for (uint8_t p = 0; p < active_players && p < cfg::MAX_LOCAL_PLAYERS; ++p) {
                 const uint8_t eff_local = (lan_client_active || active_match_is_lan_) ? 1u : active_players;
@@ -948,6 +954,53 @@ int Application::Run() {
 
         const FreePlayCommand fp_cmd = input_.ConsumeFreePlayCommand();
         const TrainingCommand tr_cmd = input_.ConsumeTrainingCommand();
+        if (sim_running && cfg_mode == GameMode::FreePlay && !menu_hud_.IsMenuOpen()) {
+            const Uint8* ks = SDL_GetKeyboardState(nullptr);
+            const bool save_down = ks && (ks[SDL_SCANCODE_F5] || ks[SDL_SCANCODE_7]);
+            const bool load_down = ks && (ks[SDL_SCANCODE_F6] || ks[SDL_SCANCODE_8]);
+            const bool hb_down   = ks && ks[SDL_SCANCODE_9];
+            const bool tr_down   = ks && ks[SDL_SCANCODE_0];
+            if (save_down && !prev_fp_save_) {
+                const PhysicsSnapshot& s = match_manager_->World().CurrentSnapshot();
+                if (s.num_cars > 0) {
+                    fp_checkpoint_.valid = true;
+                    fp_checkpoint_.car_pos = s.cars[0].pos;
+                    fp_checkpoint_.car_orient = s.cars[0].orient;
+                    fp_checkpoint_.car_vel = s.cars[0].vel;
+                    fp_checkpoint_.car_ang_vel = s.cars[0].ang_vel;
+                    fp_checkpoint_.car_boost = s.cars[0].boost;
+                    fp_checkpoint_.ball_pos = s.ball.pos;
+                    fp_checkpoint_.ball_vel = s.ball.vel;
+                    fp_checkpoint_.ball_ang_vel = s.ball.ang_vel;
+                    audio_.TriggerUiEquip();
+                }
+            }
+            if (load_down && !prev_fp_load_ && fp_checkpoint_.valid) {
+                PhysicsWorld& pw = match_manager_->MutableWorld();
+                pw.PlaceCar(0, fp_checkpoint_.car_pos, fp_checkpoint_.car_orient,
+                            fp_checkpoint_.car_vel, fp_checkpoint_.car_ang_vel);
+                pw.MutableCar(0).boost = fp_checkpoint_.car_boost;
+                pw.PlaceBall(fp_checkpoint_.ball_pos, fp_checkpoint_.ball_vel, fp_checkpoint_.ball_ang_vel);
+                pw.SyncSnapshots();
+                cameras_[0].Reset(fp_checkpoint_.car_pos, fp_checkpoint_.car_orient, fp_checkpoint_.ball_pos);
+                renderer_.Particles().Clear();
+                audio_.TriggerUiSelect();
+            }
+            if (hb_down && !prev_fp_hitbox_) {
+                settings_.freeplay.show_hitbox = !settings_.freeplay.show_hitbox;
+                match_manager_->SetFreePlaySettings(settings_.freeplay);
+                audio_.TriggerUiToggle();
+            }
+            if (tr_down && !prev_fp_traj_) {
+                settings_.freeplay.show_ball_trajectory = !settings_.freeplay.show_ball_trajectory;
+                match_manager_->SetFreePlaySettings(settings_.freeplay);
+                audio_.TriggerUiToggle();
+            }
+            prev_fp_save_ = save_down;
+            prev_fp_load_ = load_down;
+            prev_fp_hitbox_ = hb_down;
+            prev_fp_traj_ = tr_down;
+        }
         if (sim_running && cfg_mode == GameMode::FreePlay &&
             fp_cmd != FreePlayCommand::None) {
             if (match_manager_->ExecuteFreePlayCommand(fp_cmd)) {
@@ -1001,9 +1054,22 @@ int Application::Run() {
                 human_car_ids[p] = match_manager_->HumanCarId(p);
             }
 
-            const double sim_speed = (cfg_mode == GameMode::FreePlay)
-                                         ? static_cast<double>(std::clamp(settings_.freeplay.game_speed, 0.5f, 1.0f))
-                                         : 1.0;
+            const bool is_replay_phase = (match_manager_->State().phase == MatchPhase::ReplayPlayback);
+            const Uint8* kb_state = SDL_GetKeyboardState(nullptr);
+            const bool replay_slowmo = is_replay_phase && !menu_hud_.IsMenuOpen() &&
+                ((kb_state && (kb_state[SDL_SCANCODE_LSHIFT] || kb_state[SDL_SCANCODE_RSHIFT])) ||
+                 human_inputs[0].throttle < -0.25f);
+            double match_speed = 1.0;
+            if (cfg_mode == GameMode::FreePlay) {
+                match_speed = static_cast<double>(std::clamp(settings_.freeplay.game_speed, 0.5f, 1.0f));
+            } else if (match_manager_->Config().mutators.speed == MutatorGameSpeed::Turbo) {
+                match_speed = 1.25;
+            } else if (match_manager_->Config().mutators.speed == MutatorGameSpeed::SlowMo) {
+                match_speed = 0.75;
+            }
+            const double sim_speed = is_replay_phase
+                                         ? (replay_slowmo ? 0.40 : 1.0)
+                                         : match_speed;
             accumulator_ += frame_dt * sim_speed;
             int steps = 0;
             while (accumulator_ >= static_cast<double>(cfg::DT) && steps < kMaxFrameSteps) {
@@ -1327,6 +1393,11 @@ int Application::Run() {
                 StartTrainingPack(TrainingPackCategory::Aerial);
                 menu_hud_.StartLoadingScreen(settings_.arena_theme, GameMode::TrainingPack, 1u, 1u);
                 break;
+            case MenuAction::StartAirDribblePack:
+                ApplySettings();
+                StartTrainingPack(TrainingPackCategory::AirDribble);
+                menu_hud_.StartLoadingScreen(settings_.arena_theme, GameMode::TrainingPack, 1u, 1u);
+                break;
             case MenuAction::ResetFreePlayShot:
                 match_manager_->ExecuteFreePlayCommand(FreePlayCommand::ResetBall);
                 menu_hud_.CloseMenu();
@@ -1480,11 +1551,16 @@ int Application::Run() {
             const float replay_progress = std::clamp(1.0f - (match_state.phase_timer / dur), 0.0f, 1.0f);
             if (phase_changed) {
                 replay_goal_fx_fired_ = false;
+                replay_director_cam_ = false;
                 renderer_.Particles().Clear();
                 cameras_[0].ResetReplay(render_snap, match_state.last_scorer_car_id, scoring_team);
             }
-            cameras_[0].UpdateReplay(frame_dt_f, render_snap, match_state.last_scorer_car_id,
-                                     scoring_team, replay_progress);
+            if (replay_director_cam_) {
+                cameras_[0].UpdateDirector(frame_dt_f, render_snap);
+            } else {
+                cameras_[0].UpdateReplay(frame_dt_f, render_snap, match_state.last_scorer_car_id,
+                                         scoring_team, replay_progress);
+            }
 
             // Live replay audio + goal explosion particles + shake when ball crosses the goal line
             if (!menu_hud_.IsMenuOpen()) {
@@ -1598,6 +1674,23 @@ int Application::Run() {
                 fps_smooth_, frame_ms_smooth_, render_hid, &input_, total_time_,
                 /*draw_local_car_hud=*/false);
         } else {
+            // Update FreePlay / Training overlays (#9 Hitbox, #5 Ball Trajectory)
+            if (cfg_mode == GameMode::FreePlay &&
+                (settings_.freeplay.show_hitbox || settings_.freeplay.show_ball_trajectory)) {
+                std::array<Vec3, 36> traj_pts{};
+                size_t traj_n = 0;
+                if (settings_.freeplay.show_ball_trajectory) {
+                    const auto& pred = match_manager_->RefreshPrediction();
+                    const size_t n_pred = static_cast<size_t>(std::max<int32_t>(0, pred.count));
+                    const size_t step_stride = std::max<size_t>(1, n_pred / 36);
+                    for (size_t i = 0; i < n_pred && traj_n < traj_pts.size(); i += step_stride) {
+                        traj_pts[traj_n++] = pred.points[i].pos;
+                    }
+                }
+                renderer_.SetTrainingOverlays(settings_.freeplay.show_hitbox, traj_pts.data(), traj_n);
+            } else {
+                renderer_.SetTrainingOverlays(false, nullptr, 0);
+            }
             const PhysicsSnapshot& scene_snap = is_match_over ? podium_snap : render_snap;
             const MatchState& scene_ms = is_match_over ? podium_ms : match_state;
             renderer_.RenderScene(scene_snap, scene_ms, cameras_[0], total_time_,
@@ -1728,6 +1821,11 @@ int Application::Run() {
         case MenuAction::StartAerialPack:
             ApplySettings();
             StartTrainingPack(TrainingPackCategory::Aerial);
+            menu_hud_.StartLoadingScreen(settings_.arena_theme, GameMode::TrainingPack, 1u, 1u);
+            break;
+        case MenuAction::StartAirDribblePack:
+            ApplySettings();
+            StartTrainingPack(TrainingPackCategory::AirDribble);
             menu_hud_.StartLoadingScreen(settings_.arena_theme, GameMode::TrainingPack, 1u, 1u);
             break;
         case MenuAction::ResetFreePlayShot:
