@@ -775,6 +775,12 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
             world_, state_, frame_inputs_, car_difficulties_, human_car_id_, true, state_.tick_count);
     }
 
+    // Keep at most ~1.5s of post-goal celebration in the 8s replay buffer so
+    // >= 6.5s pre-goal (>= 5.0s before the decisive shot) is always preserved.
+    const bool allow_replay_rec =
+        !(state_.phase == MatchPhase::GoalScored && state_.phase_timer <= 1.5f);
+    world_.SetReplayRecordingEnabled(allow_replay_rec);
+
     stats_tracker_.PreStep(world_);
     world_.Step(cfg::DT);
 

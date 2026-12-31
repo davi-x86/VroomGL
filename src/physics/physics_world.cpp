@@ -344,7 +344,9 @@ void PhysicsWorld::Step(float dt) {
 
     // 8. Snapshot & replay ring buffer
     curr_snapshot_ = BuildSnapshot();
-    replay_buffer_.Push(curr_snapshot_);
+    if (replay_recording_enabled_) {
+        replay_buffer_.Push(curr_snapshot_);
+    }
 }
 
 PhysicsSnapshot PhysicsWorld::BuildSnapshot() const noexcept {

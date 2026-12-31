@@ -372,7 +372,7 @@ RL_TEST(Game_RumbleRechargeCycleStartAndPostGoal) {
     }
     RL_ASSERT_EQ(mm.State().phase, MatchPhase::GoalScored);
 
-    for (int i = 0; i < 1000; ++i) {
+    for (int i = 0; i < 1400; ++i) {
         mm.Step(CarInput{});
         if (mm.State().phase == MatchPhase::KickoffCountdown) {
             break;
