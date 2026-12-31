@@ -70,6 +70,7 @@ public:
         float alpha);
 
     [[nodiscard]] const ReplayRingBuffer& ReplayBuffer() const noexcept { return replay_buffer_; }
+    void SetReplayRecordingEnabled(bool enabled) noexcept { replay_recording_enabled_ = enabled; }
 
     [[nodiscard]] uint64_t StateHash() const noexcept;
 
@@ -92,6 +93,7 @@ private:
     PhysicsSnapshot prev_snapshot_{};
     PhysicsSnapshot curr_snapshot_{};
     ReplayRingBuffer replay_buffer_{};
+    bool replay_recording_enabled_ = true;
 };
 
 } // namespace rl

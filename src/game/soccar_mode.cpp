@@ -86,11 +86,11 @@ void SoccarMode::BeginReplayOrFinish(MatchState& state, const PhysicsWorld& worl
         const int32_t end_idx = std::min(buffered, goal_idx + 1 + kReplayPostGoalTicks);
 
         // 2. Walk backward from goal_idx to capture the full goal buildup (shot + pass/dribble):
-        //    - Guarantees at least 4.5s pre-goal (up to full available buffer since kickoff)
-        //    - Adds 2.0s lead-in before the decisive shot / setup touch so shots are never clipped
+        //    - Guarantees at least 6.5s pre-goal (up to full 12s buffer)
+        //    - Guarantees at least 5.0s lead-in before the decisive shot / setup touch
         const BallState& goal_ball = buf.GetFrame(goal_idx).ball;
-        constexpr int32_t kMinPreGoalTicks = 540;   // >= 4.5s before goal crossing
-        constexpr int32_t kLeadInTicks = 240;       // 2.0s run-up before the decisive shot/setup
+        constexpr int32_t kMinPreGoalTicks = 780;   // >= 6.5s before goal crossing
+        constexpr int32_t kLeadInTicks = 600;       // >= 5.0s run-up before the decisive shot/setup
         constexpr int32_t kSetupSearchTicks = 300;  // up to 2.5s earlier for teammate pass/setup
         const int32_t max_start = std::max(earliest, goal_idx - kMinPreGoalTicks);
 
