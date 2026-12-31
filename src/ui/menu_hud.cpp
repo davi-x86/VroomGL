@@ -1616,27 +1616,31 @@ MenuAction MenuHud::HandleTrainingHubMenu(BitmapFont& font, int win_w, int win_h
     char aerial_badge[32]{};
     std::snprintf(aerial_badge, sizeof(aerial_badge), "%u SHOTS",
                   static_cast<unsigned>(GetTrainingShotCount(TrainingPackCategory::Aerial)));
+    char ad_badge[32]{};
+    std::snprintf(ad_badge, sizeof(ad_badge), "%u SHOTS",
+                  static_cast<unsigned>(GetTrainingShotCount(TrainingPackCategory::AirDribble)));
 
-    const std::array<PackCardInfo, 4> cards = {{
-        {"FREE PLAY", fp_badge,      "OPEN PITCH SANDBOX WITH BALL HOTKEYS",            0.18f, 0.92f, 0.60f},
-        {"STRIKER",   striker_badge, "POWER SHOTS, BREAKAWAYS & BACKBOARD REBOUNDS",    1.00f, 0.44f, 0.20f},
-        {"GOALIE",    goalie_badge,  "GOAL-LINE SAVES, TOP CORNERS & FAST COUNTERS",    0.24f, 0.78f, 1.00f},
-        {"AERIAL",    aerial_badge,  "POP-UPS, WING PASSES, REDIRECTS & DOUBLE TOUCH",  0.66f, 0.44f, 1.00f},
+    const std::array<PackCardInfo, 5> cards = {{
+        {"FREE PLAY",   fp_badge,      "OPEN PITCH SANDBOX WITH BALL HOTKEYS",            0.18f, 0.92f, 0.60f},
+        {"STRIKER",     striker_badge, "POWER SHOTS, BREAKAWAYS & BACKBOARD REBOUNDS",    1.00f, 0.44f, 0.20f},
+        {"GOALIE",      goalie_badge,  "GOAL-LINE SAVES, TOP CORNERS & FAST COUNTERS",    0.24f, 0.78f, 1.00f},
+        {"AERIAL",      aerial_badge,  "POP-UPS, WING PASSES, REDIRECTS & DOUBLE TOUCH",  0.66f, 0.44f, 1.00f},
+        {"AIR DRIBBLE", ad_badge,      "WALL-TO-AIR DRIBBLE, CEILING DROP & REDIRECTS",   0.25f, 0.95f, 0.85f},
     }};
 
     const float list_y0 = py + 18.0f;
     const float back_h = 34.0f;
     const float back_y = py + ph - back_h - 12.0f;
-    const float card_gap = (ph < 480.0f) ? 6.0f : 9.0f;
+    const float card_gap = (ph < 520.0f) ? 5.0f : 7.0f;
     const float avail_cards_h = std::max(220.0f, (back_y - 10.0f) - list_y0);
-    const float card_h = std::clamp((avail_cards_h - card_gap * 3.0f) / 4.0f, 54.0f, 92.0f);
-    const float icon_sz = std::clamp(card_h * 0.56f, 30.0f, 40.0f);
+    const float card_h = std::clamp((avail_cards_h - card_gap * 4.0f) / 5.0f, 46.0f, 78.0f);
+    const float icon_sz = std::clamp(card_h * 0.54f, 26.0f, 36.0f);
     const float pulse = 0.5f + 0.5f * std::sin(anim_time_ * 4.5f);
 
     MenuAction ret_act = MenuAction::None;
     bool leave = false;
 
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         const auto& card = cards[static_cast<size_t>(i)];
         Rect r{px + 18.0f, list_y0 + static_cast<float>(i) * (card_h + card_gap), pw - 36.0f, card_h};
         if (mouse_moved && r.Contains(mx, my)) selected_row_ = i;
@@ -1688,17 +1692,19 @@ MenuAction MenuHud::HandleTrainingHubMenu(BitmapFont& font, int win_w, int win_h
                 ret_act = MenuAction::StartStrikerPack;
             } else if (i == 2) {
                 ret_act = MenuAction::StartGoaliePack;
-            } else {
+            } else if (i == 3) {
                 ret_act = MenuAction::StartAerialPack;
+            } else {
+                ret_act = MenuAction::StartAirDribblePack;
             }
         }
     }
 
-    // 4: BACK
+    // 5: BACK
     {
         Rect r{px + 18.0f, back_y, pw - 36.0f, back_h};
-        if (mouse_moved && r.Contains(mx, my)) selected_row_ = 4;
-        const bool active = (selected_row_ == 4);
+        if (mouse_moved && r.Contains(mx, my)) selected_row_ = 5;
+        const bool active = (selected_row_ == 5);
         sdf_ui_.DrawChamferBox(r.x, r.y, r.w, r.h, 8.0f, kSkewRow,
                                {active ? 0.22f : 0.10f, active ? 0.34f : 0.15f, active ? 0.50f : 0.24f, 0.94f},
                                {0.06f, 0.09f, 0.16f, 0.94f},
@@ -3338,8 +3344,8 @@ MenuAction MenuHud::HandlePlaySetupMenu(BitmapFont& font, int win_w, int win_h,
     };
     enforce_min_team_size();
 
-    // Core (4): Mode, Team Size, Difficulty/Blue Bots, Players | More Options: Arena (+ Orange Bots when Spectate, or Layout & TeamSplit when 2P+)
-    const int extra_opts = show_more_options_ ? (is_spec ? 2 : (is_split ? 3 : 1)) : 0;
+    // Core (4): Mode, Team Size, Difficulty/Blue Bots, Players | More Options: Arena + Mutators (+ Orange Bots or Split Layout/Split)
+    const int extra_opts = show_more_options_ ? ((is_spec ? 2 : (is_split ? 3 : 1)) + 4) : 0;
     const int num_selectors = 4 + extra_opts;
     const int more_row = num_selectors;
     const int cta_row = more_row + 1;
@@ -3363,7 +3369,7 @@ MenuAction MenuHud::HandlePlaySetupMenu(BitmapFont& font, int win_w, int win_h,
                          hdr_badge, ProceduralArt::VectorIcon::Arrow);
 
     const float py = 92.0f + (1.0f - EaseOutCubic(screen_fade_)) * 12.0f;
-    const float ph = std::min(show_more_options_ ? (is_split ? 558.0f : 486.0f) : 444.0f, h - kFooterHeight - 92.0f - 16.0f);
+    const float ph = std::min(show_more_options_ ? (is_split ? 640.0f : 580.0f) : 444.0f, h - kFooterHeight - 92.0f - 16.0f);
     DrawGlassPanel(sdf_ui_, px, py, pw, ph, 0.16f, 0.74f, 1.00f, 0.93f, 0.0f, 14.0f);
 
     MenuAction action = MenuAction::None;
@@ -3524,6 +3530,45 @@ MenuAction MenuHud::HandlePlaySetupMenu(BitmapFont& font, int win_w, int win_h,
                                                 ? LocalTeamSplit::Coop
                                                 : LocalTeamSplit::Versus;
                 enforce_min_team_size();
+                PlayUiSfx(UiSound::Toggle);
+                action = MenuAction::SettingsChanged;
+            }
+        }
+        // Mutators (#4)
+        {
+            const char* g_lbl = (settings.mutators.gravity == MutatorGravity::Low)   ? "LOW (MOON)"
+                              : (settings.mutators.gravity == MutatorGravity::Heavy) ? "HEAVY"
+                                                                                     : "NORMAL";
+            const int dg = draw_selector(row_idx++, "GRAVITY", g_lbl, {0.42f, 0.88f, 1.0f});
+            if (dg != 0) {
+                settings.mutators.gravity = static_cast<MutatorGravity>((static_cast<int>(settings.mutators.gravity) + 3 + dg) % 3);
+                PlayUiSfx(UiSound::Toggle);
+                action = MenuAction::SettingsChanged;
+            }
+            const char* b_lbl = (settings.mutators.boost == MutatorBoost::Unlimited)    ? "UNLIMITED"
+                              : (settings.mutators.boost == MutatorBoost::AutoRecharge) ? "AUTO-REFILL"
+                                                                                        : "STANDARD";
+            const int db = draw_selector(row_idx++, "MUTATOR BOOST", b_lbl, {1.0f, 0.68f, 0.22f});
+            if (db != 0) {
+                settings.mutators.boost = static_cast<MutatorBoost>((static_cast<int>(settings.mutators.boost) + 3 + db) % 3);
+                PlayUiSfx(UiSound::Toggle);
+                action = MenuAction::SettingsChanged;
+            }
+            const char* bl_lbl = (settings.mutators.ball == MutatorBall::SuperBouncy) ? "SUPER BOUNCE"
+                               : (settings.mutators.ball == MutatorBall::Heavy)       ? "HEAVY BALL"
+                                                                                      : "STANDARD";
+            const int dbl = draw_selector(row_idx++, "BALL PHYSICS", bl_lbl, {0.35f, 0.94f, 0.65f});
+            if (dbl != 0) {
+                settings.mutators.ball = static_cast<MutatorBall>((static_cast<int>(settings.mutators.ball) + 3 + dbl) % 3);
+                PlayUiSfx(UiSound::Toggle);
+                action = MenuAction::SettingsChanged;
+            }
+            const char* sp_lbl = (settings.mutators.speed == MutatorGameSpeed::Turbo)  ? "TURBO 1.25x"
+                               : (settings.mutators.speed == MutatorGameSpeed::SlowMo) ? "SLOW-MO 0.75x"
+                                                                                       : "NORMAL 1.0x";
+            const int dsp = draw_selector(row_idx++, "GAME SPEED", sp_lbl, {0.92f, 0.48f, 1.0f});
+            if (dsp != 0) {
+                settings.mutators.speed = static_cast<MutatorGameSpeed>((static_cast<int>(settings.mutators.speed) + 3 + dsp) % 3);
                 PlayUiSfx(UiSound::Toggle);
                 action = MenuAction::SettingsChanged;
             }
@@ -5943,6 +5988,36 @@ bool MenuHud::DrawHud(BitmapFont& font,
         DrawRadialBoostGauge(sdf_ui_, font, gx_c, gy_c, radius,
                              car.boost, car.is_supersonic, unlimited_boost, time_sec, g_scale);
 
+        // #8: Flip Available / Flip Reset Indicator above Boost Gauge
+        {
+            static float flip_reset_flash_timer = 0.0f;
+            static bool prev_wheels_on_ball = false;
+            if (!car.on_ground && car.wheels_on_ball && !prev_wheels_on_ball) {
+                flip_reset_flash_timer = 1.6f;
+            }
+            prev_wheels_on_ball = car.wheels_on_ball;
+            if (flip_reset_flash_timer > 0.0f) {
+                flip_reset_flash_timer = std::max(0.0f, flip_reset_flash_timer - (1.0f / 60.0f));
+            }
+            const bool flip_ready = !car.on_ground && !car.has_double_jumped && !car.has_flipped &&
+                                    (!car.has_jumped || car.flip_timer > 0.0f);
+            if (!car.on_ground || flip_reset_flash_timer > 0.0f) {
+                const bool reset_flash = (flip_reset_flash_timer > 0.0f);
+                const float fw = 128.0f * g_scale;
+                const float fh = 22.0f * g_scale;
+                const float fx_p = gx_c - fw * 0.5f;
+                const float fy_p = gy_c - disc_r - fh - 10.0f * g_scale;
+                const float r = reset_flash ? 1.0f : (flip_ready ? 0.18f : 0.45f);
+                const float g = reset_flash ? 0.82f : (flip_ready ? 0.94f : 0.48f);
+                const float b = reset_flash ? 0.22f : (flip_ready ? 0.65f : 0.54f);
+                sdf_ui_.DrawChamferBox(fx_p, fy_p, fw, fh, 5.0f, kSkewPill,
+                                       {0.05f, 0.08f, 0.14f, 0.88f}, {0.03f, 0.05f, 0.09f, 0.90f},
+                                       {r, g, b, 0.95f}, 1.3f, (reset_flash || flip_ready) ? 4.0f : 0.0f);
+                const char* flbl = reset_flash ? "FLIP RESET!" : (flip_ready ? "FLIP READY" : "NO FLIP");
+                font.DrawTextCentered(gx_c, fy_p + 6.0f * g_scale, 1.05f * g_scale, flbl, r, g, b, 0.98f);
+            }
+        }
+
         // 5. Bottom-left Ball Cam badge (with live controller button glyph!), Training/FreePlay Helpers, & Rumble slot
         const ControllerType hud_pad = (input != nullptr) ? input->ActiveControllerType() : ControllerType::None;
         const float lx = 20.0f;
@@ -5970,6 +6045,42 @@ bool MenuHud::DrawHud(BitmapFont& font,
                                   1.0f, 1.0f);
         }
 
+        // #7: Compact Live Controller / Input Overlay right of Ball Cam badge
+        if (input != nullptr && cfg.mode != GameMode::FreePlay && cfg.mode != GameMode::Rumble) {
+            const CarInput& ci = input->LastPlayer1Input();
+            const float ox = lx + badge_w + 12.0f;
+            const float oy = ly - 10.0f;
+            const float ow = 112.0f;
+            const float oh = 40.0f;
+            sdf_ui_.DrawChamferBox(ox, oy, ow, oh, 6.0f, kSkewRow,
+                                   {0.04f, 0.07f, 0.13f, 0.84f}, {0.02f, 0.04f, 0.08f, 0.88f},
+                                   {0.28f, 0.48f, 0.72f, 0.70f}, 1.1f, 0.0f);
+            const float sx_c = ox + 22.0f;
+            const float sy_c = oy + 20.0f;
+            const float sr = 12.0f;
+            sdf_ui_.DrawRoundedBox(sx_c - sr, sy_c - sr, sr * 2.0f, sr * 2.0f, sr, 0.0f,
+                                   {0.08f, 0.12f, 0.20f, 0.95f}, {0.05f, 0.08f, 0.14f, 0.95f},
+                                   {0.42f, 0.68f, 0.92f, 0.80f}, 1.1f, 0.0f);
+            const float dot_x = sx_c + std::clamp(ci.steer, -1.0f, 1.0f) * 8.0f;
+            const float dot_y = sy_c + std::clamp(ci.pitch, -1.0f, 1.0f) * 8.0f;
+            sdf_ui_.DrawRoundedBox(dot_x - 3.5f, dot_y - 3.5f, 7.0f, 7.0f, 3.5f, 0.0f,
+                                   {0.32f, 0.92f, 1.0f, 1.0f}, {0.20f, 0.78f, 0.95f, 1.0f},
+                                   {1.0f, 1.0f, 1.0f, 0.9f}, 0.8f, 2.0f);
+            auto draw_btn = [&](float bx, float by, const char* lbl, bool down, float r, float g, float b) {
+                sdf_ui_.DrawChamferBox(bx, by, 28.0f, 14.0f, 3.0f, 0.0f,
+                                       {down ? r * 0.45f : 0.08f, down ? g * 0.45f : 0.11f, down ? b * 0.45f : 0.17f, 0.95f},
+                                       {0.05f, 0.07f, 0.12f, 0.95f},
+                                       {down ? r : 0.35f, down ? g : 0.42f, down ? b : 0.55f, down ? 0.98f : 0.55f},
+                                       1.0f, down ? 2.0f : 0.0f);
+                font.DrawTextCentered(bx + 14.0f, by + 3.5f, 0.88f, lbl,
+                                      down ? 1.0f : 0.65f, down ? 1.0f : 0.72f, down ? 1.0f : 0.80f, 0.95f);
+            };
+            draw_btn(ox + 44.0f, oy + 5.0f,  "BST", ci.boost, 1.0f, 0.62f, 0.18f);
+            draw_btn(ox + 76.0f, oy + 5.0f,  "JMP", ci.jump,  0.24f, 0.90f, 1.0f);
+            draw_btn(ox + 44.0f, oy + 22.0f, "DRF", ci.handbrake, 1.0f, 0.86f, 0.25f);
+            draw_btn(ox + 76.0f, oy + 22.0f, "ARL", std::fabs(ci.roll) > 0.2f, 0.76f, 0.45f, 1.0f);
+        }
+
         if (is_training_pack) {
             const char* helper = "[R] RESET SHOT  [ [ / ] ] PREV/NEXT SHOT  [ESC] MENU";
             const float hw = BitmapFont::MeasureWidth(helper, 1.08f) + 28.0f;
@@ -5987,8 +6098,8 @@ bool MenuHud::DrawHud(BitmapFont& font,
 
         if (is_freeplay && cfg.freeplay.show_controls_hud) {
             const float fx = 20.0f;
-            const float fw = 264.0f;
-            const float fh = 144.0f;
+            const float fw = 276.0f;
+            const float fh = 192.0f;
             const float fy = h - 58.0f - fh;
             sdf_ui_.DrawChamferBox(fx, fy, fw, fh, 9.0f, kSkewCard * 0.45f,
                                    {0.05f, 0.10f, 0.16f, 0.86f}, {0.03f, 0.06f, 0.10f, 0.90f},
@@ -6008,6 +6119,17 @@ bool MenuHud::DrawHud(BitmapFont& font,
                           cfg.freeplay.bot_autopilot ? 0.96f : 0.90f,
                           cfg.freeplay.bot_autopilot ? 0.56f : 0.94f,
                           cfg.freeplay.bot_autopilot ? 1.00f : 0.98f, 0.98f);
+            font.DrawText(fx + 14.0f, fy + 138.0f, 1.05f, "[7/F5 | 8/F6] SAVE / LOAD CKPT", 0.90f, 0.94f, 0.98f, 0.95f);
+            font.DrawText(fx + 14.0f, fy + 154.0f, 1.05f,
+                          cfg.freeplay.show_hitbox ? "[9]          HITBOX WIREFRAME [ON]" : "[9]          HITBOX WIREFRAME",
+                          cfg.freeplay.show_hitbox ? 0.35f : 0.90f,
+                          cfg.freeplay.show_hitbox ? 0.94f : 0.94f,
+                          1.00f, 0.95f);
+            font.DrawText(fx + 14.0f, fy + 170.0f, 1.05f,
+                          cfg.freeplay.show_ball_trajectory ? "[0]          BALL TRAJECTORY [ON]" : "[0]          BALL TRAJECTORY",
+                          cfg.freeplay.show_ball_trajectory ? 1.00f : 0.90f,
+                          cfg.freeplay.show_ball_trajectory ? 0.80f : 0.94f,
+                          cfg.freeplay.show_ball_trajectory ? 0.25f : 0.98f, 0.95f);
         }
 
         if (cfg.mode == GameMode::Rumble) {
@@ -6240,8 +6362,9 @@ bool MenuHud::DrawHud(BitmapFont& font,
         const float bar_w = std::clamp(w - 690.0f, 140.0f, 320.0f);
         const float bar_x = cx - bar_w * 0.5f;
         const float bar_y = h - 38.0f;
-        std::snprintf(buf, sizeof(buf), "GOAL REPLAY  %.1fs", std::max(0.0f, match.phase_timer));
-        font.DrawTextCentered(cx, bar_y - 20.0f, 1.35f, buf, 0.85f, 0.90f, 0.98f, 0.95f);
+        std::snprintf(buf, sizeof(buf), "GOAL REPLAY  %.1fs  [SHIFT/LT: SLOW-MO | BALL CAM: CAM]",
+                      std::max(0.0f, match.phase_timer));
+        font.DrawTextCentered(cx, bar_y - 20.0f, 1.18f, buf, 0.85f, 0.90f, 0.98f, 0.95f);
         sdf_ui_.DrawChamferBox(bar_x, bar_y, bar_w, 10.0f, 3.0f, kSkewRow,
                                {0.12f, 0.16f, 0.24f, 0.95f}, {0.08f, 0.10f, 0.16f, 0.95f},
                                {0.68f, 0.78f, 0.90f, 0.65f}, 1.0f, 0.0f);

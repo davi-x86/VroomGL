@@ -76,6 +76,15 @@ public:
     DecalManager& Decals() noexcept { return decals_; }
     const DecalManager& Decals() const noexcept { return decals_; }
 
+    // Training / FreePlay visual overlays (#9 Hitbox wireframe, #5 Ball trajectory preview)
+    void SetTrainingOverlays(bool show_hitbox, const Vec3* traj_pts, size_t traj_count) noexcept {
+        show_hitbox_overlay_ = show_hitbox;
+        traj_count_ = std::min(traj_count, traj_points_.size());
+        for (size_t i = 0; i < traj_count_; ++i) {
+            traj_points_[i] = traj_pts[i];
+        }
+    }
+
     [[nodiscard]] int WindowWidth() const noexcept { return win_w_; }
     [[nodiscard]] int WindowHeight() const noexcept { return win_h_; }
     [[nodiscard]] int FboWidth() const noexcept { return fbo_w_; }
@@ -182,6 +191,8 @@ private:
     GpuMesh unit_sphere_;
     GpuMesh boost_base_;
     GpuMesh indicator_ring_;
+    GpuMesh car_shadow_disc_;
+    GpuMesh hitbox_wireframe_;
     GpuMesh spikes_;
     GpuMesh rumble_glove_;
     GpuMesh rumble_boot_;
@@ -202,6 +213,10 @@ private:
     FrameTelemetry current_telemetry_{};
     FrameTelemetry last_telemetry_{};
     GLuint active_shader_ = 0;
+
+    bool show_hitbox_overlay_ = false;
+    std::array<Vec3, 40> traj_points_{};
+    size_t traj_count_ = 0;
 };
 
 } // namespace rl

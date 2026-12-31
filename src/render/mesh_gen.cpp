@@ -2850,4 +2850,29 @@ MeshData GenerateArenaBackdrop(ArenaTheme theme) {
     return mesh;
 }
 
+MeshData GenerateUnitCubeWireframe() {
+    MeshData mesh;
+    constexpr Vec3 kCorners[8] = {
+        {-0.5f, -0.5f, -0.5f}, { 0.5f, -0.5f, -0.5f},
+        { 0.5f,  0.5f, -0.5f}, {-0.5f,  0.5f, -0.5f},
+        {-0.5f, -0.5f,  0.5f}, { 0.5f, -0.5f,  0.5f},
+        { 0.5f,  0.5f,  0.5f}, {-0.5f,  0.5f,  0.5f}
+    };
+    constexpr uint32_t kEdges[12][2] = {
+        {0, 1}, {1, 2}, {2, 3}, {3, 0},
+        {4, 5}, {5, 6}, {6, 7}, {7, 4},
+        {0, 4}, {1, 5}, {2, 6}, {3, 7}
+    };
+    mesh.vertices.reserve(24);
+    mesh.indices.reserve(24);
+    for (uint32_t e = 0; e < 12; ++e) {
+        const uint32_t base = static_cast<uint32_t>(mesh.vertices.size());
+        mesh.vertices.push_back(MeshVertex{kCorners[kEdges[e][0]], {0, 0, 1}, {1, 1, 1}, -1.0f, -1.0f});
+        mesh.vertices.push_back(MeshVertex{kCorners[kEdges[e][1]], {0, 0, 1}, {1, 1, 1}, -1.0f, -1.0f});
+        mesh.indices.push_back(base);
+        mesh.indices.push_back(base + 1);
+    }
+    return mesh;
+}
+
 } // namespace rl::mesh_gen

@@ -55,6 +55,10 @@ public:
     [[nodiscard]] const BallPrediction& Prediction() const noexcept {
         return predictor_.GetPrediction();
     }
+    [[nodiscard]] const BallPrediction& RefreshPrediction() noexcept {
+        predictor_.Update(world_, state_.heatseeker);
+        return predictor_.GetPrediction();
+    }
     [[nodiscard]] PhysicsSnapshot GetRenderSnapshot(float alpha) const noexcept;
     [[nodiscard]] const StepEvents& LastStepEvents() const noexcept;
     [[nodiscard]] const CarInput& LastCarInput(uint8_t car_id) const noexcept {

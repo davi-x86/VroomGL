@@ -778,6 +778,44 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
     stats_tracker_.PreStep(world_);
     world_.Step(cfg::DT);
 
+    // Optional Match Mutators (#4)
+    if (state_.phase == MatchPhase::ActivePlay) {
+        const MutatorSettings& mut = config_.mutators;
+        if (mut.gravity != MutatorGravity::Normal) {
+            const float gz_delta = (mut.gravity == MutatorGravity::Low) ? 370.0f : -450.0f;
+            world_.MutableBall().vel.z += gz_delta * cfg::DT;
+            for (uint8_t i = 0; i < num_cars; ++i) {
+                CarState& c = world_.MutableCar(i);
+                if (!c.on_ground && !c.is_demolished) {
+                    c.vel.z += gz_delta * cfg::DT;
+                }
+            }
+        }
+        if (mut.boost == MutatorBoost::Unlimited) {
+            for (uint8_t i = 0; i < num_cars; ++i) {
+                world_.MutableCar(i).boost = cfg::CAR_BOOST_MAX;
+            }
+        } else if (mut.boost == MutatorBoost::AutoRecharge) {
+            for (uint8_t i = 0; i < num_cars; ++i) {
+                CarState& c = world_.MutableCar(i);
+                if (!c.is_boosting && c.boost < cfg::CAR_BOOST_MAX) {
+                    c.boost = std::min(cfg::CAR_BOOST_MAX, c.boost + 22.0f * cfg::DT);
+                }
+            }
+        }
+        if (mut.ball == MutatorBall::SuperBouncy) {
+            const Vec3& prev_v = world_.PreviousSnapshot().ball.vel;
+            BallState& b = world_.MutableBall();
+            if ((b.vel - prev_v).LengthSq() > 260.0f * 260.0f && b.vel.LengthSq() > 100.0f) {
+                b.vel = (b.vel * 1.18f).ClampLength(cfg::BALL_MAX_SPEED);
+            }
+        } else if (mut.ball == MutatorBall::Heavy) {
+            BallState& b = world_.MutableBall();
+            b.vel.z -= 260.0f * cfg::DT;
+            b.vel *= 0.997f;
+        }
+    }
+
     if (config_.mode == GameMode::Heatseeker) {
         heatseeker_.PostStep(state_, world_);
     }

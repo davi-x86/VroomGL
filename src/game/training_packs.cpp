@@ -143,6 +143,49 @@ constexpr std::array<TrainingShotSpec, 4> kAerialShots = {{
     }
 }};
 
+constexpr std::array<TrainingShotSpec, 4> kAirDribbleShots = {{
+    {
+        "WALL TO AIR DRIBBLE",
+        Vec3{2300.0f, 600.0f, cfg::CAR_RESTING_Z},
+        0.22f,
+        Vec3{620.0f, 180.0f, 0.0f},
+        Vec3{3250.0f, 880.0f, cfg::BALL_RADIUS},
+        Vec3{950.0f, 240.0f, 0.0f},
+        Vec3{},
+        12.0f
+    },
+    {
+        "CEILING DROP SETUP",
+        Vec3{-1400.0f, 900.0f, cfg::CAR_RESTING_Z},
+        2.35f,
+        Vec3{-450.0f, 380.0f, 0.0f},
+        Vec3{-2800.0f, 1500.0f, cfg::BALL_RADIUS},
+        Vec3{-880.0f, 320.0f, 0.0f},
+        Vec3{},
+        12.0f
+    },
+    {
+        "INFIELD REDIRECT",
+        Vec3{-600.0f, 2200.0f, cfg::CAR_RESTING_Z},
+        0.85f,
+        Vec3{260.0f, 450.0f, 0.0f},
+        Vec3{-1800.0f, 200.0f, 260.0f},
+        Vec3{720.0f, 1450.0f, 460.0f},
+        Vec3{},
+        10.0f
+    },
+    {
+        "CORNER POP AIR",
+        Vec3{1900.0f, 2600.0f, cfg::CAR_RESTING_Z},
+        1.15f,
+        Vec3{120.0f, 300.0f, 0.0f},
+        Vec3{2600.0f, 3600.0f, 220.0f},
+        Vec3{-540.0f, -120.0f, 820.0f},
+        Vec3{},
+        11.0f
+    }
+}};
+
 inline void MarkShotCompleted(TrainingPackState& ts) noexcept {
     if (ts.shot_index < 32u) {
         ts.completed_mask |= (uint32_t{1} << ts.shot_index);
@@ -155,18 +198,20 @@ inline void MarkShotCompleted(TrainingPackState& ts) noexcept {
 
 const char* TrainingCategoryName(TrainingPackCategory cat) noexcept {
     switch (cat) {
-    case TrainingPackCategory::Striker: return "STRIKER";
-    case TrainingPackCategory::Goalie:  return "GOALIE";
-    case TrainingPackCategory::Aerial:  return "AERIAL";
+    case TrainingPackCategory::Striker:    return "STRIKER";
+    case TrainingPackCategory::Goalie:     return "GOALIE";
+    case TrainingPackCategory::Aerial:     return "AERIAL";
+    case TrainingPackCategory::AirDribble: return "AIR DRIBBLE";
     }
     return "STRIKER";
 }
 
 uint8_t GetTrainingShotCount(TrainingPackCategory cat) noexcept {
     switch (cat) {
-    case TrainingPackCategory::Striker: return static_cast<uint8_t>(kStrikerShots.size());
-    case TrainingPackCategory::Goalie:  return static_cast<uint8_t>(kGoalieShots.size());
-    case TrainingPackCategory::Aerial:  return static_cast<uint8_t>(kAerialShots.size());
+    case TrainingPackCategory::Striker:    return static_cast<uint8_t>(kStrikerShots.size());
+    case TrainingPackCategory::Goalie:     return static_cast<uint8_t>(kGoalieShots.size());
+    case TrainingPackCategory::Aerial:     return static_cast<uint8_t>(kAerialShots.size());
+    case TrainingPackCategory::AirDribble: return static_cast<uint8_t>(kAirDribbleShots.size());
     }
     return static_cast<uint8_t>(kStrikerShots.size());
 }
@@ -179,6 +224,8 @@ const TrainingShotSpec& GetTrainingShot(TrainingPackCategory cat, uint8_t index)
         return kGoalieShots[static_cast<size_t>(index) % kGoalieShots.size()];
     case TrainingPackCategory::Aerial:
         return kAerialShots[static_cast<size_t>(index) % kAerialShots.size()];
+    case TrainingPackCategory::AirDribble:
+        return kAirDribbleShots[static_cast<size_t>(index) % kAirDribbleShots.size()];
     }
     return kStrikerShots[0];
 }
@@ -227,7 +274,24 @@ void TrainingPackRunner::LoadShot(
 
     BallState& ball = world.MutableBall();
     ball = BallState{};
-    world.PlaceBall(spec.ball_pos, spec.ball_vel, spec.ball_ang_vel);
+    Vec3 ball_pos = spec.ball_pos;
+    Vec3 ball_vel = spec.ball_vel;
+    if (state.training.variance_enabled) {
+        auto next_u = [&]() noexcept {
+            uint32_t x = (state.training.variance_seed != 0u) ? state.training.variance_seed : 1337u;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            state.training.variance_seed = x;
+            return (static_cast<float>(x & 0xFFFFu) / 32767.5f) - 1.0f;
+        };
+        ball_pos.x += next_u() * 48.0f;
+        ball_pos.y += next_u() * 48.0f;
+        ball_vel.x *= 1.0f + next_u() * 0.05f;
+        ball_vel.y *= 1.0f + next_u() * 0.05f;
+        ball_vel.z *= 1.0f + next_u() * 0.04f;
+    }
+    world.PlaceBall(ball_pos, ball_vel, spec.ball_ang_vel);
 
     if (world.NumCars() > 0) {
         world.PlaceCar(

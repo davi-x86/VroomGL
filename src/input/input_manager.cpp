@@ -925,6 +925,9 @@ CarInput InputManager::SamplePlayerInput(uint8_t player_idx,
     }
 #endif
 
+    if (player_idx == 0u) {
+        last_p1_input_ = out;
+    }
     return out;
 }
 

@@ -85,6 +85,9 @@ namespace mesh_gen {
 // Unit cube [-0.5, 0.5]^3
 [[nodiscard]] MeshData GenerateUnitCube();
 
+// Unit cube wireframe [-0.5, 0.5]^3 (12 edges as GL_LINES pairs)
+[[nodiscard]] MeshData GenerateUnitCubeWireframe();
+
 } // namespace mesh_gen
 
 } // namespace rl
