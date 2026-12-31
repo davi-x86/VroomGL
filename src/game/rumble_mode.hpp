@@ -16,15 +16,15 @@ public:
     static constexpr float kPlungerRange = 2500.0f;
     static constexpr float kGrappleDuration = 1.5f;
     static constexpr float kGrappleRange = 3500.0f;
-    static constexpr float kHaymakerRange = 1100.0f;
-    static constexpr float kHaymakerImpulse = 1700.0f;
-    static constexpr float kSpikesDuration = 4.0f;
+    static constexpr float kHaymakerRange = 1200.0f;
+    static constexpr float kHaymakerImpulse = 2150.0f;
+    static constexpr float kSpikesDuration = 5.0f;
     static constexpr float kMagnetizerDuration = 6.0f;
-    static constexpr float kMagnetizerRange = 1200.0f;
-    static constexpr float kFreezeDuration = 4.0f;
+    static constexpr float kMagnetizerRange = 1350.0f;
+    static constexpr float kFreezeDuration = 3.0f;
     static constexpr float kTargetCarRange = 3500.0f;
-    static constexpr float kDisruptorDuration = 3.0f;
-    static constexpr float kBootImpulse = 1800.0f;
+    static constexpr float kDisruptorDuration = 5.0f;
+    static constexpr float kBootImpulse = 2000.0f;
     static constexpr float kPowerHitterDuration = 10.0f;
 
     void Reset(const MatchConfig& cfg, MatchState& state) noexcept;
@@ -61,6 +61,7 @@ private:
 
     uint32_t rng_state_ = 1337u;
     std::array<RumbleItem, cfg::MAX_CARS> active_items_{};
+    std::array<bool, cfg::MAX_CARS> prev_use_item_{};
 };
 
 } // namespace rl

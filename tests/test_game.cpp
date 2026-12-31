@@ -483,8 +483,8 @@ RL_TEST(Game_RumbleAllTenPowerUpsFunctional) {
         RL_ASSERT_EQ(world.GetBall().spiked_by_car_id, static_cast<int8_t>(0));
         // Ball travels with car
         RL_ASSERT(world.GetBall().pos.y > 200.0f);
-        // After 4.0s total duration, spikes detach
-        step_rumble(inputs, 430);
+        // After 5.0s total duration, spikes detach (1:1 with RL)
+        step_rumble(inputs, 550);
         RL_ASSERT(!world.GetCar(0).has_spikes);
         RL_ASSERT_EQ(world.GetBall().spiked_by_car_id, static_cast<int8_t>(-1));
     }
@@ -551,8 +551,8 @@ RL_TEST(Game_RumbleAllTenPowerUpsFunctional) {
         step_rumble(inputs, 60);
         RL_ASSERT(world.GetCar(1).boost >= 99.0f);
         RL_ASSERT(world.GetCar(1).vel.Length() > 500.0f);
-        // After 3.0s total, disruptor expires
-        step_rumble(inputs, 310);
+        // After 5.0s total, disruptor expires (1:1 with RL)
+        step_rumble(inputs, 550);
         RL_ASSERT(!world.GetCar(1).disruptor_active);
     }
 

@@ -14,6 +14,7 @@ void RumbleMode::Reset(const MatchConfig& cfg, MatchState& state) noexcept {
         slot.recharge_timer = cfg::RUMBLE_RECHARGE_SECONDS;
     }
     active_items_.fill(RumbleItem::None);
+    prev_use_item_.fill(false);
 }
 
 void RumbleMode::OnGoalReset(MatchState& state, PhysicsWorld& world) noexcept {
@@ -22,6 +23,7 @@ void RumbleMode::OnGoalReset(MatchState& state, PhysicsWorld& world) noexcept {
         slot.recharge_timer = cfg::RUMBLE_RECHARGE_SECONDS;
     }
     active_items_.fill(RumbleItem::None);
+    prev_use_item_.fill(false);
 
     const uint8_t num_cars = world.NumCars();
     for (uint8_t i = 0; i < num_cars; ++i) {
@@ -290,10 +292,16 @@ bool RumbleMode::TryActivateItem(
             CarState& target = world.MutableCar(static_cast<uint8_t>(target_id));
             const Vec3 tmp_pos = car.pos;
             const Quat tmp_orient = car.orient;
+            const Vec3 tmp_vel = car.vel;
+            const Vec3 tmp_ang_vel = car.ang_vel;
             car.pos = target.pos;
             car.orient = target.orient;
+            car.vel = target.vel;
+            car.ang_vel = target.ang_vel;
             target.pos = tmp_pos;
             target.orient = tmp_orient;
+            target.vel = tmp_vel;
+            target.ang_vel = tmp_ang_vel;
             active_items_[car_idx] = RumbleItem::None;
             slot.active_item = RumbleItem::None;
             slot.item_active = false;
@@ -512,6 +520,23 @@ void RumbleMode::PreStep(
                 slot.fx_item = RumbleItem::None;
                 slot.fx_target_car_id = -1;
             }
+        }
+
+        const bool use_edge = inputs[i].use_item && !prev_use_item_[i];
+        prev_use_item_[i] = inputs[i].use_item;
+
+        if (slot.item_active &&
+            active_items_[i] == RumbleItem::Spikes &&
+            use_edge &&
+            world.GetBall().spiked_by_car_id == static_cast<int8_t>(i)) {
+            // Pressing use_item again while carrying the ball releases Spikes (1:1 with RL)
+            CarState& mut_car = world.MutableCar(i);
+            mut_car.has_spikes = false;
+            world.MutableBall().spiked_by_car_id = -1;
+            slot.item_active = false;
+            slot.item_active_timer = 0.0f;
+            active_items_[i] = RumbleItem::None;
+            slot.active_item = RumbleItem::None;
         }
 
         if (slot.item_active) {
