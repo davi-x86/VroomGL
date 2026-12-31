@@ -697,6 +697,13 @@ bool Renderer::Initialize(int window_w, int window_h, float resolution_scale) {
     boost_base_.Upload(mesh_gen::GenerateBoostPadBase(20));
     indicator_ring_.Upload(mesh_gen::GenerateFlatRing(0.84f, 1.0f, 32));
     spikes_.Upload(mesh_gen::GenerateRumbleSpikes());
+    rumble_glove_.Upload(mesh_gen::GenerateRumbleBoxingGlove());
+    rumble_boot_.Upload(mesh_gen::GenerateRumbleBoot());
+    rumble_plunger_.Upload(mesh_gen::GenerateRumblePlunger());
+    rumble_hook_.Upload(mesh_gen::GenerateRumbleGrappleHook());
+    rumble_magnet_.Upload(mesh_gen::GenerateRumbleMagnet());
+    rumble_ice_cage_.Upload(mesh_gen::GenerateRumbleIceCage());
+    rumble_cable_.Upload(mesh_gen::GenerateRumbleCable(10));
 
     // Attach per-instance VBOs for boost pad bases and orbs
     auto setup_boost_inst_vbo = [](GLuint& vbo, GLuint vao) {
@@ -791,6 +798,13 @@ void Renderer::Shutdown() noexcept {
     boost_base_.Destroy();
     indicator_ring_.Destroy();
     spikes_.Destroy();
+    rumble_glove_.Destroy();
+    rumble_boot_.Destroy();
+    rumble_plunger_.Destroy();
+    rumble_hook_.Destroy();
+    rumble_magnet_.Destroy();
+    rumble_ice_cage_.Destroy();
+    rumble_cable_.Destroy();
 
     world_simple_shader_.Destroy();
     world_car_shader_.Destroy();
@@ -1478,16 +1492,29 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
             DrawSimpleMesh(toppers_[topper_idx], topper_model, t_tint, t_emissive, 1.0f);
         }
 
+        // Rumble Spikes attachment (metallic grey/silver)
         if (car.has_spikes) {
             const Mat4 car_model = Mat4::FromTransform(car.pos, car_body_orient[i]);
             DrawSimpleMesh(spikes_, car_model, {0.92f, 0.95f, 1.0f}, {0.22f, 0.25f, 0.30f}, 1.0f);
         }
 
-        if (car_magnetizer[i]) {
-            const Mat4 aura = Mat4::FromTranslationScale(car.pos + Vec3{0, 0, 12}, {150.0f, 150.0f, 1.0f});
-            DrawSimpleMesh(indicator_ring_, aura, {0.35f, 0.85f, 1.0f}, {0.2f, 0.5f, 0.7f}, 1.0f);
+        // Power Hitter (pink/magenta energy aura + emissive ring)
+        if (car.power_hitter_active) {
+            const float pulse = 1.0f + 0.14f * std::sin(time_sec * 16.0f);
+            Mat4 aura = Mat4::FromTranslationScale(car.pos + Vec3{0, 0, 14}, {118.0f * pulse, 118.0f * pulse, 1.0f});
+            DrawSimpleMesh(indicator_ring_, aura, {1.00f, 0.24f, 0.78f}, {0.92f, 0.16f, 0.68f}, 1.0f);
+        }
+
+        // Disruptor (orange/red forced-boost warning rings)
+        if (car.disruptor_active) {
+            const float pulse = 1.0f + 0.18f * std::sin(time_sec * 22.0f);
+            Mat4 aura = Mat4::FromTranslationScale(car.pos + Vec3{0, 0, 18}, {110.0f * pulse, 110.0f * pulse, 1.0f});
+            DrawSimpleMesh(indicator_ring_, aura, {1.00f, 0.28f, 0.08f}, {0.95f, 0.22f, 0.05f}, 1.0f);
         }
     }
+
+    // 3b. Rumble 3D Power-Up Tools, Cables, Ice Cage & Burst VFX
+    DrawRumbleEffects(snap, match, view_proj, time_sec);
 
     // 4. Ball (hidden after goal explosion during GoalScored celebration and post-explosion Replay frames)
     const bool hide_exploded_ball =
@@ -1516,6 +1543,14 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
                            snap.ball.is_frozen ? ball_emissive : Vec3{0.08f, 0.08f, 0.06f}, 1.0f);
         } else {
             DrawSimpleMesh(ball_, ball_model, ball_tint, ball_emissive, 1.0f);
+        }
+
+        // Freeze 3D crystalline ice-shard cage around the ball
+        if (snap.ball.is_frozen) {
+            const Mat4 ice_model = Mat4::FromTransform(
+                snap.ball.pos, Quat::FromEuler(0.0f, time_sec * 0.45f, 0.20f));
+            DrawSimpleMesh(rumble_ice_cage_, ice_model,
+                           {0.62f, 0.94f, 1.00f}, {0.28f, 0.68f, 0.92f}, 1.0f);
         }
     }
 
@@ -1636,6 +1671,145 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
     gl::DepthMask(GL_TRUE);
     gl::Enable(GL_CULL_FACE);
     gl::Disable(GL_BLEND);
+}
+
+void Renderer::DrawRumbleEffects(const PhysicsSnapshot& snap, const MatchState& match,
+                                 const Mat4& view_proj, float time_sec) noexcept {
+    if (match.mode != GameMode::Rumble ||
+        (match.phase != MatchPhase::ActivePlay && match.phase != MatchPhase::ReplayPlayback)) {
+        return;
+    }
+    const RumbleState& r_state =
+        (match.phase == MatchPhase::ReplayPlayback) ? snap.rumble : match.rumble;
+
+    auto orient_along = [](const Vec3& dir) noexcept {
+        const Vec3 fwd = dir.NormalizedSafe(Vec3::UnitX());
+        const Vec3 ref_up = (std::fabs(fwd.z) < 0.92f) ? Vec3::UnitZ() : Vec3::UnitY();
+        const Vec3 left = ref_up.Cross(fwd).NormalizedSafe(Vec3::UnitY());
+        const Vec3 up = fwd.Cross(left).NormalizedSafe(Vec3::UnitZ());
+        const float yaw = std::atan2(fwd.y, fwd.x);
+        const float pitch = std::asin(std::clamp(-fwd.z, -1.0f, 1.0f));
+        const Vec3 ideal_left = Quat::FromEuler(0.0f, yaw, pitch).RotateVec(Vec3::UnitY());
+        const float roll = std::atan2(left.Dot(up), left.Dot(ideal_left));
+        return Quat::FromEuler(roll, yaw, pitch);
+    };
+
+    auto draw_cable = [&](const Vec3& a, const Vec3& b, float radius,
+                          const Vec3& tint, const Vec3& emissive) noexcept {
+        const Vec3 diff = b - a;
+        const float len = diff.Length();
+        if (len < 12.0f) {
+            return;
+        }
+        const Quat q = orient_along(diff / len);
+        const Mat4 m = Mat4::FromTransform(a, q, {len, radius, radius});
+        DrawSimpleMesh(rumble_cable_, m, tint, emissive, 1.0f);
+    };
+
+    const uint8_t count = std::min<uint8_t>(snap.num_cars, cfg::MAX_CARS);
+    for (uint8_t i = 0; i < count; ++i) {
+        const CarState& car = snap.cars[i];
+        const RumbleCarSlot& slot = r_state.slots[i];
+        const Vec3 car_fwd = car.orient.ToMat3().Forward();
+        const Vec3 car_front = car.pos + car_fwd * 60.0f + car.orient.ToMat3().Up() * 14.0f;
+
+        // 1. Continuous active items (Plunger, GrapplingHook, Magnetizer, Disruptor, PowerHitter)
+        if (slot.item_active) {
+            RumbleItem active = slot.active_item;
+            if (active == RumbleItem::None) {
+                if (slot.target_car_id == -2) active = RumbleItem::Magnetizer;
+                else if (slot.target_car_id >= 0) active = RumbleItem::Disruptor;
+            }
+
+            if (active == RumbleItem::Plunger) {
+                // Purple/magenta taut rope + bright red & white suction cup latched onto ball
+                const Vec3 to_ball = snap.ball.pos - car_front;
+                const float dist = to_ball.Length();
+                const Vec3 dir = (dist > 1e-3f) ? (to_ball / dist) : car_fwd;
+                const Vec3 cup_pos = snap.ball.pos - dir * (cfg::BALL_RADIUS + 10.0f);
+                draw_cable(car_front, cup_pos, 4.2f, {0.84f, 0.24f, 0.96f}, {0.52f, 0.12f, 0.72f});
+                const Mat4 cup_m = Mat4::FromTransform(cup_pos, orient_along(dir), {1.35f, 1.35f, 1.35f});
+                DrawSimpleMesh(rumble_plunger_, cup_m, {1.0f, 1.0f, 1.0f}, {0.22f, 0.04f, 0.06f}, 1.0f);
+            } else if (active == RumbleItem::GrapplingHook) {
+                // Blue/silver cable + metallic 3-prong grappling hook latched onto ball
+                const Vec3 to_ball = snap.ball.pos - car_front;
+                const float dist = to_ball.Length();
+                const Vec3 dir = (dist > 1e-3f) ? (to_ball / dist) : car_fwd;
+                const Vec3 hook_pos = snap.ball.pos - dir * (cfg::BALL_RADIUS + 12.0f);
+                draw_cable(car_front, hook_pos, 3.8f, {0.34f, 0.76f, 1.00f}, {0.14f, 0.42f, 0.78f});
+                const Mat4 hook_m = Mat4::FromTransform(hook_pos, orient_along(dir), {1.35f, 1.35f, 1.35f});
+                DrawSimpleMesh(rumble_hook_, hook_m, {1.0f, 1.0f, 1.0f}, {0.12f, 0.34f, 0.56f}, 1.0f);
+            } else if (active == RumbleItem::Magnetizer) {
+                // Yellow/orange horseshoe magnet hovering over car + pulsing yellow/orange magnetic field
+                const Vec3 mag_pos = car.pos + Vec3{0.0f, 0.0f, 68.0f + 6.0f * std::sin(time_sec * 10.0f)};
+                const Vec3 to_ball = (snap.ball.pos - mag_pos);
+                const Mat4 mag_m = Mat4::FromTransform(mag_pos, orient_along(to_ball), {1.35f, 1.35f, 1.35f});
+                DrawSimpleMesh(rumble_magnet_, mag_m, {1.0f, 1.0f, 1.0f}, {0.42f, 0.24f, 0.04f}, 1.0f);
+                const float pulse = 1.0f + 0.16f * std::sin(time_sec * 14.0f);
+                const Mat4 aura = Mat4::FromTranslationScale(car.pos + Vec3{0, 0, 14}, {150.0f * pulse, 150.0f * pulse, 1.0f});
+                DrawSimpleMesh(indicator_ring_, aura, {1.00f, 0.74f, 0.14f}, {0.82f, 0.44f, 0.06f}, 1.0f);
+                if (to_ball.Length() < 1600.0f && !snap.ball.is_frozen) {
+                    draw_cable(mag_pos, snap.ball.pos, 2.8f + 1.2f * std::sin(time_sec * 18.0f),
+                               {1.00f, 0.78f, 0.18f}, {0.90f, 0.48f, 0.08f});
+                }
+            } else if (active == RumbleItem::Disruptor && slot.target_car_id >= 0 &&
+                       slot.target_car_id < static_cast<int8_t>(count)) {
+                // Brief orange/red tether flash toward disrupted opponent
+                const float age = 4.0f - slot.item_active_timer;
+                if (age < 0.45f) {
+                    draw_cable(car_front, snap.cars[static_cast<size_t>(slot.target_car_id)].pos + Vec3{0, 0, 20},
+                               4.5f, {1.00f, 0.30f, 0.08f}, {0.95f, 0.22f, 0.04f});
+                }
+            }
+        }
+
+        // 2. Instant power-up 3D animations (Haymaker glove, Boot kick, Swapper beam, Freeze burst)
+        if (slot.fx_timer > 0.0f && slot.fx_item != RumbleItem::None) {
+            const float dur = std::max(0.05f, slot.fx_duration);
+            const float p = std::clamp(1.0f - (slot.fx_timer / dur), 0.0f, 1.0f); // 0 -> 1
+            // Fast shoot-out then retract curve
+            const float ext = (p < 0.40f) ? (p / 0.40f) : std::max(0.0f, 1.0f - (p - 0.40f) / 0.60f);
+
+            if (slot.fx_item == RumbleItem::Haymaker) {
+                const Vec3 target = slot.fx_target_pos;
+                const Vec3 to_tgt = target - car_front;
+                const float full_dist = std::min(to_tgt.Length(), 1450.0f);
+                const Vec3 dir = to_tgt.NormalizedSafe(car_fwd);
+                const Vec3 glove_pos = car_front + dir * (full_dist * ext);
+                draw_cable(car_front, glove_pos, 5.5f, {0.72f, 0.76f, 0.84f}, {0.20f, 0.22f, 0.26f});
+                const Mat4 glove_m = Mat4::FromTransform(glove_pos, orient_along(dir), {1.85f, 1.85f, 1.85f});
+                DrawSimpleMesh(rumble_glove_, glove_m, {1.0f, 1.0f, 1.0f}, {0.35f, 0.05f, 0.03f}, 1.0f);
+            } else if (slot.fx_item == RumbleItem::Boot) {
+                Vec3 target = slot.fx_target_pos;
+                if (slot.fx_target_car_id >= 0 && slot.fx_target_car_id < static_cast<int8_t>(count)) {
+                    target = snap.cars[static_cast<size_t>(slot.fx_target_car_id)].pos + Vec3{0, 0, 20};
+                }
+                const Vec3 to_tgt = target - car_front;
+                const float full_dist = std::min(to_tgt.Length(), 1650.0f);
+                const Vec3 dir = to_tgt.NormalizedSafe(car_fwd);
+                const Vec3 boot_pos = car_front + dir * (full_dist * ext);
+                draw_cable(car_front, boot_pos, 5.0f, {0.68f, 0.70f, 0.76f}, {0.18f, 0.18f, 0.22f});
+                const Mat4 boot_m = Mat4::FromTransform(boot_pos, orient_along(dir), {1.85f, 1.85f, 1.85f});
+                DrawSimpleMesh(rumble_boot_, boot_m, {1.0f, 1.0f, 1.0f}, {0.22f, 0.10f, 0.03f}, 1.0f);
+            } else if (slot.fx_item == RumbleItem::Swapper) {
+                Vec3 other_pos = slot.fx_target_pos;
+                if (slot.fx_target_car_id >= 0 && slot.fx_target_car_id < static_cast<int8_t>(count)) {
+                    other_pos = snap.cars[static_cast<size_t>(slot.fx_target_car_id)].pos + Vec3{0, 0, 20};
+                }
+                draw_cable(car.pos + Vec3{0, 0, 20}, other_pos, 6.0f * (1.0f - p),
+                           {0.18f, 0.96f, 0.58f}, {0.12f, 0.88f, 0.48f});
+                const float ring_r = 90.0f + 160.0f * p;
+                const Mat4 r1 = Mat4::FromTranslationScale(car.pos + Vec3{0, 0, 14}, {ring_r, ring_r, 1.0f});
+                const Mat4 r2 = Mat4::FromTranslationScale(other_pos, {ring_r, ring_r, 1.0f});
+                DrawSimpleMesh(indicator_ring_, r1, {0.18f, 0.96f, 0.58f}, {0.14f, 0.85f, 0.48f}, 1.0f);
+                DrawSimpleMesh(indicator_ring_, r2, {0.18f, 0.96f, 0.58f}, {0.14f, 0.85f, 0.48f}, 1.0f);
+            } else if (slot.fx_item == RumbleItem::Freeze) {
+                const float ring_r = 120.0f + 210.0f * p;
+                const Mat4 rf = Mat4::FromTranslationScale(slot.fx_target_pos, {ring_r, ring_r, 1.0f});
+                DrawSimpleMesh(indicator_ring_, rf, {0.42f, 0.92f, 1.00f}, {0.32f, 0.82f, 1.00f}, 1.0f);
+            }
+        }
+    }
 }
 
 void Renderer::BlitFboToScreen() {

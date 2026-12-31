@@ -520,6 +520,12 @@ struct RumbleCarSlot {
     float item_active_timer = 0.0f;
     int8_t target_car_id = -1;
     Vec3 hook_anchor{};
+    RumbleItem active_item = RumbleItem::None;
+    RumbleItem fx_item = RumbleItem::None;
+    float fx_timer = 0.0f;
+    float fx_duration = 0.40f;
+    Vec3 fx_target_pos{};
+    int8_t fx_target_car_id = -1;
 };
 
 struct RumbleState {
@@ -590,6 +596,7 @@ struct PhysicsSnapshot {
     std::array<CarState, cfg::MAX_CARS> cars{};
     uint64_t boost_pad_active_mask = 0;
     HeatseekerState heatseeker{};
+    RumbleState rumble{};
 };
 
 struct BallPredictionPoint {

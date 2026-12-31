@@ -162,6 +162,47 @@ void SynthAudio::SetMasterVolume(float volume) noexcept {
     master_volume_.store(std::clamp(safe, 0.0f, 1.0f), std::memory_order_relaxed);
 }
 
+void SynthAudio::SetListener(const Vec3& pos, const Vec3& forward, const Vec3& up) noexcept {
+    const auto isVecFinite = [](const Vec3& v) noexcept {
+        return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    };
+    if (!isVecFinite(pos) || !isVecFinite(forward) || !isVecFinite(up)) {
+        return;
+    }
+    Vec3 fwd = forward.Normalized();
+    if (fwd.LengthSq() < 1e-6f) {
+        fwd = {0.0f, 1.0f, 0.0f};
+    }
+    Vec3 right = fwd.Cross(up).Normalized();
+    if (right.LengthSq() < 1e-6f) {
+        right = {1.0f, 0.0f, 0.0f};
+    }
+    listener_pos_ = pos;
+    listener_fwd_ = fwd;
+    listener_right_ = right;
+    has_listener_ = true;
+}
+
+std::pair<float, float> SynthAudio::ComputeSpatialPanAndGain(
+    const Vec3& source_pos, float max_dist, float min_gain) const noexcept {
+    const bool src_finite = std::isfinite(source_pos.x) && std::isfinite(source_pos.y) &&
+                            std::isfinite(source_pos.z);
+    if (!has_listener_ || !src_finite || max_dist <= 1.0f) {
+        return {0.0f, 1.0f};
+    }
+    const Vec3 delta = source_pos - listener_pos_;
+    const float dist = delta.Length();
+    if (dist < 1e-3f) {
+        return {0.0f, 1.0f};
+    }
+    const Vec3 dir = delta / dist;
+    const float pan = std::clamp(dir.Dot(listener_right_), -1.0f, 1.0f);
+    const float norm_d = std::clamp(dist / max_dist, 0.0f, 1.0f);
+    const float atten = (1.0f - norm_d) * (1.0f - norm_d);
+    const float gain = min_gain + (1.0f - min_gain) * atten;
+    return {pan, std::clamp(gain, min_gain, 1.0f)};
+}
+
 void SynthAudio::SetEngineParams(bool active, float speed_norm, float throttle, bool boosting) noexcept {
     const float safe_speed = std::isfinite(speed_norm) ? speed_norm : 0.0f;
     const float safe_throt = std::isfinite(throttle) ? throttle : 0.0f;
@@ -169,6 +210,17 @@ void SynthAudio::SetEngineParams(bool active, float speed_norm, float throttle, 
     engine_speed_norm_.store(std::clamp(safe_speed, 0.0f, 1.5f), std::memory_order_relaxed);
     engine_throttle_.store(std::clamp(std::fabs(safe_throt), 0.0f, 1.0f), std::memory_order_relaxed);
     boost_active_.store(boosting ? 1.0f : 0.0f, std::memory_order_relaxed);
+}
+
+void SynthAudio::SetNearbyCarAudio(bool active, float speed_norm, bool boosting, float pan, float gain) noexcept {
+    nearby_active_.store(active, std::memory_order_relaxed);
+    nearby_speed_.store(std::clamp(std::isfinite(speed_norm) ? speed_norm : 0.0f, 0.0f, 1.5f),
+                        std::memory_order_relaxed);
+    nearby_boost_.store(boosting ? 1.0f : 0.0f, std::memory_order_relaxed);
+    nearby_pan_.store(std::clamp(std::isfinite(pan) ? pan : 0.0f, -1.0f, 1.0f),
+                      std::memory_order_relaxed);
+    nearby_gain_.store(std::clamp(std::isfinite(gain) ? gain : 0.0f, 0.0f, 1.0f),
+                       std::memory_order_relaxed);
 }
 
 void SynthAudio::SetDriftIntensity(float intensity_01) noexcept {
@@ -184,34 +236,34 @@ float SynthAudio::NextPitchJitter(float min_pitch, float max_pitch) noexcept {
     return min_pitch + (max_pitch - min_pitch) * u;
 }
 
-void SynthAudio::PushCmd(SfxId id, float gain, float pitch, InternalSfx internal) noexcept {
+void SynthAudio::PushCmd(SfxId id, float gain, float pitch, InternalSfx internal, float pan) noexcept {
     const uint32_t w = cmd_write_.load(std::memory_order_relaxed);
     const uint32_t r = cmd_read_.load(std::memory_order_acquire);
     if (w - r >= CMD_QUEUE_CAP) {
         return; // Queue full, drop gracefully without blocking
     }
-    cmd_queue_[w & CMD_QUEUE_MASK] = PlayCmd{id, internal, gain, pitch};
+    cmd_queue_[w & CMD_QUEUE_MASK] = PlayCmd{id, internal, gain, pitch, std::clamp(pan, -1.0f, 1.0f)};
     cmd_write_.store(w + 1, std::memory_order_release);
 }
 
-void SynthAudio::TriggerImpact(float strength_01) noexcept {
+void SynthAudio::TriggerImpact(float strength_01, float pan) noexcept {
     const float s = std::clamp(std::isfinite(strength_01) ? strength_01 : 0.3f, 0.08f, 1.0f);
     const float jitter = NextPitchJitter(0.92f, 1.08f);
     if (s < 0.42f) {
         const float gain = 0.42f + 0.48f * (s / 0.42f);
-        PushCmd(SfxId::BallHitSoft, gain, jitter);
+        PushCmd(SfxId::BallHitSoft, gain, jitter, InternalSfx::FromSfxId, pan);
     } else {
         const float gain = 0.72f + 0.48f * s;
-        PushCmd(SfxId::BallHitHard, gain, jitter);
+        PushCmd(SfxId::BallHitHard, gain, jitter, InternalSfx::FromSfxId, pan);
     }
 }
 
-void SynthAudio::TriggerWallImpact(float strength_01, bool is_car_car) noexcept {
+void SynthAudio::TriggerWallImpact(float strength_01, bool is_car_car, float pan) noexcept {
     const float s = std::clamp(std::isfinite(strength_01) ? strength_01 : 0.25f, 0.08f, 1.0f);
     const float gain = 0.30f + 0.70f * s;
     const float pitch = NextPitchJitter(0.92f, 1.08f);
     PushCmd(SfxId::BallHitSoft, gain, pitch,
-            is_car_car ? InternalSfx::CarImpact : InternalSfx::WallImpact);
+            is_car_car ? InternalSfx::CarImpact : InternalSfx::WallImpact, pan);
 }
 
 void SynthAudio::TriggerJump(bool is_flip) noexcept {
@@ -219,8 +271,8 @@ void SynthAudio::TriggerJump(bool is_flip) noexcept {
     PushCmd(is_flip ? SfxId::Flip : SfxId::Jump, 0.88f, pitch);
 }
 
-void SynthAudio::TriggerGoal() noexcept {
-    PushCmd(SfxId::Goal, 0.96f, 1.0f);
+void SynthAudio::TriggerGoal(float pan) noexcept {
+    PushCmd(SfxId::Goal, 0.96f, 1.0f, InternalSfx::FromSfxId, pan);
 }
 
 void SynthAudio::TriggerCountdownBeep(bool is_go) noexcept {
@@ -232,9 +284,62 @@ void SynthAudio::TriggerBoostPickup(bool is_large) noexcept {
     PushCmd(is_large ? SfxId::BoostPadLarge : SfxId::BoostPadSmall, 0.84f, pitch);
 }
 
-void SynthAudio::TriggerDemo() noexcept {
+void SynthAudio::TriggerDemo(float pan, float gain) noexcept {
     const float pitch = NextPitchJitter(0.92f, 1.08f);
-    PushCmd(SfxId::Demo, 0.95f, pitch);
+    const float safe_gain = std::clamp(std::isfinite(gain) ? gain : 1.0f, 0.15f, 1.0f);
+    PushCmd(SfxId::Demo, 0.95f * safe_gain, pitch, InternalSfx::FromSfxId, pan);
+}
+
+void SynthAudio::TriggerLast10Tick(int8_t seconds_left) noexcept {
+    const float urgency = (seconds_left <= 3) ? 1.25f : 1.0f;
+    const float gain = (seconds_left <= 3) ? 0.85f : 0.65f;
+    PushCmd(SfxId::CountdownTick, gain, urgency, InternalSfx::Last10Tick, 0.0f);
+}
+
+void SynthAudio::TriggerMatchEndBuzzer() noexcept {
+    PushCmd(SfxId::CountdownGo, 0.95f, 1.0f, InternalSfx::MatchEndBuzzer, 0.0f);
+}
+
+void SynthAudio::TriggerRumbleItem(RumbleItem item, float pan, float gain) noexcept {
+    if (item == RumbleItem::None) {
+        return;
+    }
+    const float safe_gain = std::clamp(std::isfinite(gain) ? gain : 1.0f, 0.18f, 1.0f);
+    const float pitch = static_cast<float>(static_cast<uint8_t>(item));
+    PushCmd(SfxId::BallHitSoft, safe_gain, pitch, InternalSfx::RumbleFx, pan);
+}
+
+void SynthAudio::TriggerHeavyLanding(float strength_01, float pan) noexcept {
+    const float s = std::clamp(std::isfinite(strength_01) ? strength_01 : 0.5f, 0.15f, 1.0f);
+    const float pitch = NextPitchJitter(0.90f, 1.10f);
+    PushCmd(SfxId::BallHitSoft, 0.45f + 0.50f * s, pitch, InternalSfx::HeavyLanding, pan);
+}
+
+void SynthAudio::UpdateRumbleAndLandingAudio(const PhysicsSnapshot& snap,
+                                             const MatchState& match,
+                                             uint8_t human_car_id) noexcept {
+    // 1. Rumble item activation FX (spatialized across all cars)
+    for (uint8_t c = 0; c < snap.num_cars && c < cfg::MAX_CARS; ++c) {
+        const RumbleItem curr_fx =
+            (match.rumble.slots[c].fx_timer > 0.0f) ? match.rumble.slots[c].fx_item : RumbleItem::None;
+        if (curr_fx != RumbleItem::None && curr_fx != prev_rumble_fx_[c]) {
+            const auto [r_pan, r_gain] = ComputeSpatialPanAndGain(snap.cars[c].pos, 7200.0f, 0.25f);
+            TriggerRumbleItem(curr_fx, r_pan, r_gain);
+        }
+        prev_rumble_fx_[c] = curr_fx;
+    }
+
+    // 2. Heavy suspension landing on ground for the human/focused car
+    if (human_car_id < snap.num_cars) {
+        const CarState& hc = snap.cars[human_car_id];
+        const bool on_gnd = hc.on_ground && !hc.is_demolished;
+        if (on_gnd && !prev_human_on_ground_ && prev_human_vel_z_ < -420.0f) {
+            const float str = std::clamp((-prev_human_vel_z_ - 420.0f) / 900.0f, 0.20f, 1.0f);
+            TriggerHeavyLanding(str, 0.0f);
+        }
+        prev_human_on_ground_ = on_gnd;
+        prev_human_vel_z_ = hc.vel.z;
+    }
 }
 
 void SynthAudio::TriggerSupersonic() noexcept {
@@ -324,6 +429,31 @@ void SynthAudio::UpdateFromFrame(const PhysicsSnapshot& snap,
     }
     prev_phase_ = match.phase;
 
+    // Nearby spatialized car engine & boost (closest non-human car)
+    if (playing && has_listener_) {
+        float best_dist_sq = 4500.0f * 4500.0f;
+        const CarState* nearest = nullptr;
+        for (uint8_t c = 0; c < snap.num_cars && c < cfg::MAX_CARS; ++c) {
+            if (c == human_car_id || snap.cars[c].is_demolished) {
+                continue;
+            }
+            const float d2 = (snap.cars[c].pos - listener_pos_).LengthSq();
+            if (d2 < best_dist_sq) {
+                best_dist_sq = d2;
+                nearest = &snap.cars[c];
+            }
+        }
+        if (nearest) {
+            const auto [n_pan, n_gain] = ComputeSpatialPanAndGain(nearest->pos, 4500.0f, 0.0f);
+            SetNearbyCarAudio(true, nearest->vel.Length() / cfg::CAR_MAX_SPEED,
+                              nearest->is_boosting || nearest->disruptor_active, n_pan, n_gain * 0.55f);
+        } else {
+            SetNearbyCarAudio(false, 0.0f, false, 0.0f, 0.0f);
+        }
+    } else {
+        SetNearbyCarAudio(false, 0.0f, false, 0.0f, 0.0f);
+    }
+
     // Ball touches
     if (events.num_ball_touches > 0) {
         float max_imp = 0.0f;
@@ -331,12 +461,14 @@ void SynthAudio::UpdateFromFrame(const PhysicsSnapshot& snap,
             max_imp = std::max(max_imp, events.ball_touches[i].impulse_mag);
         }
         const float strength = std::clamp(max_imp / 9500.0f, 0.22f, 1.0f);
-        TriggerImpact(strength);
+        const auto [b_pan, b_gain] = ComputeSpatialPanAndGain(snap.ball.pos, 7500.0f, 0.24f);
+        TriggerImpact(std::clamp(strength * b_gain, 0.12f, 1.0f), b_pan);
     }
 
     if (events.ball_hit_backboard) {
         const float wall_str = std::clamp(events.backboard_hit_speed / 2200.0f, 0.18f, 0.90f);
-        TriggerWallImpact(wall_str, false);
+        const auto [w_pan, w_gain] = ComputeSpatialPanAndGain(snap.ball.pos, 7500.0f, 0.22f);
+        TriggerWallImpact(std::clamp(wall_str * w_gain, 0.10f, 1.0f), false, w_pan);
     }
 
     // Boost pickups (small 12% vs large 100%)
@@ -349,11 +481,18 @@ void SynthAudio::UpdateFromFrame(const PhysicsSnapshot& snap,
 
     const bool goal_edge = events.goal_scored && !prev_goal_scored_;
     if (goal_edge) {
-        TriggerGoal();
+        const auto [g_pan, _] = ComputeSpatialPanAndGain(snap.ball.pos, 9000.0f, 0.45f);
+        TriggerGoal(g_pan);
     }
     prev_goal_scored_ = events.goal_scored || (match.phase == MatchPhase::GoalScored);
     if (events.num_demos > 0) {
-        TriggerDemo();
+        float d_pan = 0.0f;
+        float d_gain = 1.0f;
+        const uint8_t victim = events.demos[0].victim_id;
+        if (victim < snap.num_cars) {
+            std::tie(d_pan, d_gain) = ComputeSpatialPanAndGain(snap.cars[victim].pos, 8000.0f, 0.30f);
+        }
+        TriggerDemo(d_pan, d_gain);
     }
 }
 
@@ -403,23 +542,35 @@ void SynthAudio::UpdateFromGameEvents(const GameEvents& events, uint8_t human_ca
         SetDriftIntensity(0.0f);
     }
 
-    // Countdown ticks (3, 2, 1, GO!)
+    // Countdown ticks (3, 2, 1, GO!), Last 10 seconds, Match End Buzzer
     if (events.match.countdown_tick_fired) {
         TriggerCountdownBeep(events.match.countdown_tick == 0);
     }
+    if (events.match.last_10_seconds_tick >= 1 && events.match.last_10_seconds_tick <= 10) {
+        TriggerLast10Tick(events.match.last_10_seconds_tick);
+    }
+    if (events.match.match_ended) {
+        TriggerMatchEndBuzzer();
+    }
 
-    // Ball impacts (volume scaled by impact_force, pitch jitter 0.92-1.08)
+    // Ball impacts (volume scaled by impact_force + spatial rolloff, pitch jitter 0.92-1.08)
     const uint8_t num_ball = std::min<uint8_t>(
         events.num_ball_impacts, static_cast<uint8_t>(events.ball_impacts.size()));
     if (num_ball > 0) {
         float max_imp = 0.0f;
+        Vec3 best_pos{};
         for (uint8_t i = 0; i < num_ball; ++i) {
             const auto& bi = events.ball_impacts[i];
             const float weight = (bi.car_id == human_car_id) ? 1.0f : 0.72f;
-            max_imp = std::max(max_imp, bi.impact_force * weight);
+            const float weighted = bi.impact_force * weight;
+            if (weighted >= max_imp) {
+                max_imp = weighted;
+                best_pos = bi.world_pos;
+            }
         }
         const float strength = std::clamp(max_imp / 9500.0f, 0.16f, 1.0f);
-        TriggerImpact(strength);
+        const auto [b_pan, b_gain] = ComputeSpatialPanAndGain(best_pos, 7500.0f, 0.25f);
+        TriggerImpact(std::clamp(strength * b_gain, 0.10f, 1.0f), b_pan);
     }
 
     // World / Arena Wall / Floor / Car-Car impacts & Demos
@@ -427,12 +578,15 @@ void SynthAudio::UpdateFromGameEvents(const GameEvents& events, uint8_t human_ca
         events.num_world_impacts, static_cast<uint8_t>(events.world_impacts.size()));
     if (num_world > 0) {
         bool any_demo = false;
+        Vec3 demo_pos{};
         float best_wall_str = 0.0f;
         bool best_is_car_car = false;
+        Vec3 best_wall_pos{};
         for (uint8_t i = 0; i < num_world; ++i) {
             const auto& wi = events.world_impacts[i];
             if (wi.is_demo) {
                 any_demo = true;
+                demo_pos = wi.world_pos;
                 continue;
             }
             const bool involves_human =
@@ -450,13 +604,16 @@ void SynthAudio::UpdateFromGameEvents(const GameEvents& events, uint8_t human_ca
             if (norm_str > best_wall_str) {
                 best_wall_str = norm_str;
                 best_is_car_car = wi.is_car_car;
+                best_wall_pos = wi.world_pos;
             }
         }
         if (any_demo) {
-            TriggerDemo();
+            const auto [d_pan, d_gain] = ComputeSpatialPanAndGain(demo_pos, 8000.0f, 0.30f);
+            TriggerDemo(d_pan, d_gain);
         }
         if (best_wall_str > 0.10f) {
-            TriggerWallImpact(best_wall_str, best_is_car_car);
+            const auto [w_pan, w_gain] = ComputeSpatialPanAndGain(best_wall_pos, 6500.0f, 0.18f);
+            TriggerWallImpact(std::clamp(best_wall_str * w_gain, 0.10f, 1.0f), best_is_car_car, w_pan);
         }
     }
 
@@ -464,7 +621,11 @@ void SynthAudio::UpdateFromGameEvents(const GameEvents& events, uint8_t human_ca
     const bool replay_goal_edge =
         events.match.replay_goal_fx_fired && !prev_goal_scored_;
     if (events.goal.scored || replay_goal_edge) {
-        TriggerGoal();
+        float g_pan = 0.0f;
+        if (events.goal.goal_pos.LengthSq() > 1.0f) {
+            g_pan = ComputeSpatialPanAndGain(events.goal.goal_pos, 9000.0f, 0.45f).first;
+        }
+        TriggerGoal(g_pan);
     }
     prev_goal_scored_ = events.match.replay_goal_fx_fired;
 
@@ -488,10 +649,47 @@ void SynthAudio::StartVoiceOrFallback(const PlayCmd& cmd) noexcept {
     const float safe_gain = std::clamp(std::isfinite(cmd.gain) ? cmd.gain : 0.8f, 0.05f, 1.5f);
     const float safe_pitch = std::clamp(std::isfinite(cmd.pitch) ? cmd.pitch : 1.0f, 0.5f, 2.0f);
 
+    if (cmd.internal == InternalSfx::Last10Tick) {
+        beep_env_ = safe_gain;
+        beep_is_go_ = (safe_pitch > 1.15f);
+        beep_phase_a_ = 0.0f;
+        beep_phase_b_ = 0.0f;
+        beep_phase_c_ = 0.0f;
+        return;
+    }
+    if (cmd.internal == InternalSfx::MatchEndBuzzer) {
+        buzzer_env_ = 1.0f;
+        buzzer_t_ = 0.0f;
+        buzzer_phase_a_ = 0.0f;
+        buzzer_phase_b_ = 0.0f;
+        return;
+    }
+    if (cmd.internal == InternalSfx::RumbleFx) {
+        const uint8_t raw_item = static_cast<uint8_t>(std::lround(cmd.pitch));
+        rumble_fx_kind_ = (raw_item > 0 && raw_item <= static_cast<uint8_t>(RumbleItem::PowerHitter))
+                              ? static_cast<RumbleItem>(raw_item)
+                              : RumbleItem::Haymaker;
+        rumble_env_ = 1.0f;
+        rumble_t_ = 0.0f;
+        rumble_gain_ = safe_gain;
+        rumble_pan_ = std::clamp(std::isfinite(cmd.pan) ? cmd.pan : 0.0f, -1.0f, 1.0f);
+        rumble_phase_a_ = 0.0f;
+        rumble_phase_b_ = 0.0f;
+        return;
+    }
+    if (cmd.internal == InternalSfx::HeavyLanding) {
+        land_env_ = 1.0f;
+        land_phase_ = 0.0f;
+        land_gain_ = safe_gain;
+        land_pan_ = std::clamp(std::isfinite(cmd.pan) ? cmd.pan : 0.0f, -1.0f, 1.0f);
+        return;
+    }
+
     if (cmd.internal == InternalSfx::WallImpact || cmd.internal == InternalSfx::CarImpact) {
         wall_is_car_ = (cmd.internal == InternalSfx::CarImpact);
         wall_gain_ = safe_gain;
         wall_pitch_ = safe_pitch;
+        wall_pan_ = std::clamp(std::isfinite(cmd.pan) ? cmd.pan : 0.0f, -1.0f, 1.0f);
         wall_env_ = std::max(wall_env_, 0.35f + 0.65f * std::min(1.0f, safe_gain));
         wall_clank_env_ = std::max(wall_clank_env_, 0.40f + 0.60f * std::min(1.0f, safe_gain));
         wall_phase_a_ = 0.0f;
@@ -541,6 +739,7 @@ void SynthAudio::StartVoiceOrFallback(const PlayCmd& cmd) noexcept {
                           : std::clamp(safe_gain * 0.50f, 0.12f, 0.52f);
         impact_gain_ = safe_gain;
         impact_pitch_ = safe_pitch;
+        impact_pan_ = std::clamp(std::isfinite(cmd.pan) ? cmd.pan : 0.0f, -1.0f, 1.0f);
         impact_env_ = std::max(impact_env_, 0.35f + 0.65f * impact_str_);
         impact_shell_env_ = std::max(impact_shell_env_, 0.30f + 0.70f * impact_str_);
         impact_phase_ = 0.0f;
@@ -563,11 +762,14 @@ void SynthAudio::StartVoiceOrFallback(const PlayCmd& cmd) noexcept {
     case SfxId::Demo:
         demo_env_ = 1.0f;
         demo_pitch_ = safe_pitch;
+        demo_gain_ = safe_gain;
+        demo_pan_ = std::clamp(std::isfinite(cmd.pan) ? cmd.pan : 0.0f, -1.0f, 1.0f);
         demo_phase_ = 0.0f;
         break;
     case SfxId::Goal:
         goal_env_ = 1.0f;
         goal_t_ = 0.0f;
+        goal_pan_ = std::clamp(std::isfinite(cmd.pan) ? cmd.pan : 0.0f, -1.0f, 1.0f);
         goal_sub_phase_ = 0.0f;
         goal_phase_a_ = 0.0f;
         goal_phase_b_ = 0.0f;
@@ -678,6 +880,20 @@ void SynthAudio::RenderSamples(float* out_stereo, int num_frames) noexcept {
     const float target_drift = eng_on ? drift_intensity_.load(std::memory_order_relaxed) : 0.0f;
     const float target_eng_gain = eng_on ? 1.0f : 0.0f;
 
+    const bool nb_on = nearby_active_.load(std::memory_order_relaxed);
+    const float nb_speed = nb_on ? nearby_speed_.load(std::memory_order_relaxed) : 0.0f;
+    const float nb_boost = nb_on ? nearby_boost_.load(std::memory_order_relaxed) : 0.0f;
+    const float nb_pan = nb_on ? nearby_pan_.load(std::memory_order_relaxed) : 0.0f;
+    const float nb_target_gain = nb_on ? nearby_gain_.load(std::memory_order_relaxed) : 0.0f;
+
+    auto equalPowerPan = [](float pan, float& out_l, float& out_r) noexcept {
+        constexpr float kHalfPi = 1.57079632679f;
+        constexpr float kSqrt2 = 1.41421356237f;
+        const float angle = (std::clamp(pan, -1.0f, 1.0f) * 0.5f + 0.5f) * kHalfPi;
+        out_l = std::cos(angle) * kSqrt2;
+        out_r = std::sin(angle) * kSqrt2;
+    };
+
     // Trigger punchy boost ignition sound on rising edge
     const bool boost_now = (target_boost > 0.5f);
     if (boost_now && !prev_boost_audio_on_) {
@@ -691,6 +907,10 @@ void SynthAudio::RenderSamples(float* out_stereo, int num_frames) noexcept {
         smooth_boost_ += (target_boost - smooth_boost_) * 0.0045f;
         smooth_drift_ += (target_drift - smooth_drift_) * 0.0055f;
         smooth_eng_gain_ += (target_eng_gain - smooth_eng_gain_) * (eng_on ? 0.0080f : 0.0025f);
+        smooth_nearby_gain_ += (nb_target_gain - smooth_nearby_gain_) * 0.0045f;
+        if (!nb_on && smooth_nearby_gain_ < 1e-5f) {
+            smooth_nearby_gain_ = 0.0f;
+        }
 
         if (!eng_on) {
             if (smooth_eng_gain_ < 1e-5f) smooth_eng_gain_ = 0.0f;
@@ -796,6 +1016,25 @@ void SynthAudio::RenderSamples(float* out_stereo, int num_frames) noexcept {
         }
 
         // ---------------------------------------------------------------------
+        // C2. Nearby Spatialized Opponent / Teammate Engine & Boost
+        // ---------------------------------------------------------------------
+        if (smooth_nearby_gain_ > 0.001f) {
+            const float nsp = std::clamp(nb_speed, 0.0f, 1.25f);
+            const float nhz = 52.0f + nsp * 112.0f + nb_boost * 24.0f;
+            AdvancePhase(nearby_eng_phase_, nhz);
+            const float saw = 2.0f * nearby_eng_phase_ - 1.0f;
+            const float sub = std::sin(nearby_eng_phase_ * kTwoPi) * 0.45f;
+            nearby_boost_hp_ += 0.055f * (noise_r - nearby_boost_hp_);
+            nearby_boost_lp_ += 0.24f * ((noise_r - nearby_boost_hp_) - nearby_boost_lp_);
+            const float mono = std::tanh((saw * 0.55f + sub) * 1.2f) * (0.065f + 0.055f * nsp) +
+                               nearby_boost_lp_ * nb_boost * 0.26f;
+            float n_l = 1.0f, n_r = 1.0f;
+            equalPowerPan(nb_pan, n_l, n_r);
+            left += mono * smooth_nearby_gain_ * n_l;
+            right += mono * smooth_nearby_gain_ * n_r;
+        }
+
+        // ---------------------------------------------------------------------
         // D. Continuous Procedural Drift / Powerslide (tire scrub + squeal)
         // ---------------------------------------------------------------------
         if (smooth_drift_ > 0.0f) {
@@ -844,8 +1083,10 @@ void SynthAudio::RenderSamples(float* out_stereo, int num_frames) noexcept {
             impact_lp_ += 0.32f * (noise_l - impact_lp_);
             const float crack = impact_lp_ * impact_env_ * impact_env_ * impact_env_ * 0.40f;
             const float g = 0.85f * impact_gain_;
-            left += (sub_kick + shell + crack) * g;
-            right += (sub_kick + shell * 0.92f + crack * 0.95f) * g;
+            float p_l = 1.0f, p_r = 1.0f;
+            equalPowerPan(impact_pan_, p_l, p_r);
+            left += (sub_kick + shell + crack) * g * p_l;
+            right += (sub_kick + shell * 0.92f + crack * 0.95f) * g * p_r;
             impact_env_ *= 0.99920f;
             impact_shell_env_ *= 0.99865f;
         } else {
@@ -868,8 +1109,10 @@ void SynthAudio::RenderSamples(float* out_stereo, int num_frames) noexcept {
             wall_lp_ += (wall_is_car_ ? 0.38f : 0.24f) * ((noise_r - wall_hp_) - wall_lp_);
             const float crunch = wall_lp_ * wall_clank_env_ * wall_clank_env_ * 0.42f;
             const float wg = 0.78f * wall_gain_;
-            left += std::tanh((thud + metallic + crunch) * 1.15f) * wg;
-            right += std::tanh((thud + metallic * 0.90f - crunch * 0.85f) * 1.15f) * wg;
+            float w_l = 1.0f, w_r = 1.0f;
+            equalPowerPan(wall_pan_, w_l, w_r);
+            left += std::tanh((thud + metallic + crunch) * 1.15f) * wg * w_l;
+            right += std::tanh((thud + metallic * 0.90f - crunch * 0.85f) * 1.15f) * wg * w_r;
             wall_env_ *= 0.99895f;
             wall_clank_env_ *= 0.99835f;
         } else {
@@ -918,8 +1161,10 @@ void SynthAudio::RenderSamples(float* out_stereo, int num_frames) noexcept {
             demo_lp_l_ += 0.085f * (noise_l - demo_lp_l_);
             demo_lp_r_ += 0.095f * (noise_r - demo_lp_r_);
             const float boom = std::sin(demo_phase_ * kTwoPi) * 0.65f;
-            left += std::tanh((boom + demo_lp_l_ * 1.45f) * 1.4f) * demo_env_ * 0.54f;
-            right += std::tanh((boom + demo_lp_r_ * 1.45f) * 1.4f) * demo_env_ * 0.54f;
+            float d_l = 1.0f, d_r = 1.0f;
+            equalPowerPan(demo_pan_, d_l, d_r);
+            left += std::tanh((boom + demo_lp_l_ * 1.45f) * 1.4f) * demo_env_ * 0.54f * demo_gain_ * d_l;
+            right += std::tanh((boom + demo_lp_r_ * 1.45f) * 1.4f) * demo_env_ * 0.54f * demo_gain_ * d_r;
             demo_env_ *= 0.99968f;
         } else {
             demo_env_ = 0.0f;
@@ -953,8 +1198,10 @@ void SynthAudio::RenderSamples(float* out_stereo, int num_frames) noexcept {
             const float crackle_l = (noise_l - goal_crowd_hp_l_) * crackle_env * 0.18f;
             const float crackle_r = (noise_r - goal_crowd_hp_r_) * crackle_env * 0.18f;
 
-            left += sub_drop + horn + goal_crowd_lp_l_ * crowd_env * 0.42f + crackle_l;
-            right += sub_drop + horn * 0.96f + goal_crowd_lp_r_ * crowd_env * 0.42f + crackle_r;
+            float g_l = 1.0f, g_r = 1.0f;
+            equalPowerPan(goal_pan_ * 0.75f, g_l, g_r);
+            left += (sub_drop + horn) * g_l + goal_crowd_lp_l_ * crowd_env * 0.42f + crackle_l;
+            right += (sub_drop + horn * 0.96f) * g_r + goal_crowd_lp_r_ * crowd_env * 0.42f + crackle_r;
             goal_env_ *= 0.999935f;
         } else {
             goal_env_ = 0.0f;
@@ -1081,6 +1328,100 @@ void SynthAudio::RenderSamples(float* out_stereo, int num_frames) noexcept {
                 left += u_l;
                 right += u_r;
             }
+        }
+
+        if (rumble_env_ > 0.001f) {
+            rumble_t_ += kInvSr;
+            float r_sig = 0.0f;
+            switch (rumble_fx_kind_) {
+            case RumbleItem::Haymaker:
+            case RumbleItem::Boot: {
+                const float f = 92.0f + 220.0f * std::exp(-rumble_t_ * 14.0f);
+                AdvancePhase(rumble_phase_a_, f);
+                AdvancePhase(rumble_phase_b_, f * 2.15f);
+                rumble_lp_ += 0.22f * (noise_l - rumble_lp_);
+                r_sig = (std::sin(rumble_phase_a_ * kTwoPi) * 0.65f +
+                         std::sin(rumble_phase_b_ * kTwoPi) * 0.25f + rumble_lp_ * 0.45f) *
+                        rumble_env_ * 0.52f;
+                rumble_env_ *= 0.9992f;
+                break;
+            }
+            case RumbleItem::Freeze: {
+                AdvancePhase(rumble_phase_a_, 1480.0f + 420.0f * rumble_env_);
+                AdvancePhase(rumble_phase_b_, 2220.0f);
+                rumble_lp_ += 0.45f * (noise_r - rumble_lp_);
+                r_sig = (std::sin(rumble_phase_a_ * kTwoPi) * 0.45f +
+                         std::sin(rumble_phase_b_ * kTwoPi) * 0.35f + (noise_r - rumble_lp_) * 0.45f) *
+                        rumble_env_ * 0.36f;
+                rumble_env_ *= 0.99935f;
+                break;
+            }
+            case RumbleItem::Plunger:
+            case RumbleItem::GrapplingHook: {
+                const float f = 320.0f + 580.0f * std::exp(-rumble_t_ * 9.0f);
+                AdvancePhase(rumble_phase_a_, f);
+                r_sig = std::sin(rumble_phase_a_ * kTwoPi) * rumble_env_ * 0.40f;
+                rumble_env_ *= 0.9993f;
+                break;
+            }
+            case RumbleItem::Magnetizer:
+            case RumbleItem::Disruptor: {
+                AdvancePhase(rumble_phase_a_, 140.0f + 60.0f * std::sin(rumble_t_ * 18.0f));
+                AdvancePhase(rumble_phase_b_, 420.0f + 120.0f * rumble_env_);
+                rumble_lp_ += 0.14f * (noise_l - rumble_lp_);
+                r_sig = (std::sin(rumble_phase_a_ * kTwoPi) * 0.35f +
+                         std::sin(rumble_phase_b_ * kTwoPi) * 0.25f + rumble_lp_ * 0.65f) *
+                        rumble_env_ * 0.42f;
+                rumble_env_ *= 0.99955f;
+                break;
+            }
+            default: { // Spikes, PowerHitter, Swapper
+                const float f = (rumble_fx_kind_ == RumbleItem::Swapper)
+                                    ? (440.0f + 520.0f * (1.0f - rumble_env_))
+                                    : (260.0f + 220.0f * rumble_env_);
+                AdvancePhase(rumble_phase_a_, f);
+                AdvancePhase(rumble_phase_b_, f * 1.5f);
+                r_sig = (std::sin(rumble_phase_a_ * kTwoPi) * 0.62f +
+                         std::sin(rumble_phase_b_ * kTwoPi) * 0.38f) * rumble_env_ * 0.40f;
+                rumble_env_ *= 0.99925f;
+                break;
+            }
+            }
+            float r_l = 1.0f, r_r = 1.0f;
+            equalPowerPan(rumble_pan_, r_l, r_r);
+            left += r_sig * rumble_gain_ * r_l;
+            right += r_sig * rumble_gain_ * r_r;
+        } else {
+            rumble_env_ = 0.0f;
+        }
+
+        if (buzzer_env_ > 0.001f) {
+            buzzer_t_ += kInvSr;
+            AdvancePhase(buzzer_phase_a_, 146.83f);
+            AdvancePhase(buzzer_phase_b_, 185.00f);
+            const float saw_a = 2.0f * buzzer_phase_a_ - 1.0f;
+            const float saw_b = 2.0f * buzzer_phase_b_ - 1.0f;
+            const float env = std::min(1.0f, buzzer_t_ * 24.0f) * buzzer_env_;
+            const float horn = std::tanh((saw_a * 0.55f + saw_b * 0.45f) * 1.4f) * env * 0.34f;
+            left += horn;
+            right += horn;
+            buzzer_env_ *= 0.99982f;
+        } else {
+            buzzer_env_ = 0.0f;
+        }
+
+        if (land_env_ > 0.001f) {
+            AdvancePhase(land_phase_, 42.0f + 78.0f * land_env_ * land_env_);
+            land_lp_ += 0.18f * (noise_l - land_lp_);
+            const float sig = (std::sin(land_phase_ * kTwoPi) * 0.70f + land_lp_ * 0.45f) *
+                              land_env_ * 0.42f * land_gain_;
+            float l_l = 1.0f, l_r = 1.0f;
+            equalPowerPan(land_pan_, l_l, l_r);
+            left += sig * l_l;
+            right += sig * l_r;
+            land_env_ *= 0.99875f;
+        } else {
+            land_env_ = 0.0f;
         }
 
         // Master warm soft-limiter

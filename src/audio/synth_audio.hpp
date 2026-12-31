@@ -87,18 +87,31 @@ public:
 
     // Consumes rich GameEvents (ball/wall/car impacts, drift, jump/flip, boost, goal, countdown, UI).
     void UpdateFromGameEvents(const GameEvents& events, uint8_t human_car_id = 0) noexcept;
+    void UpdateRumbleAndLandingAudio(const PhysicsSnapshot& snap,
+                                     const MatchState& match,
+                                     uint8_t human_car_id = 0) noexcept;
+
+    // Sets the 3D audio listener pose (typically active camera position & orientation).
+    void SetListener(const Vec3& pos, const Vec3& forward, const Vec3& up = {0.0f, 0.0f, 1.0f}) noexcept;
+    [[nodiscard]] std::pair<float, float> ComputeSpatialPanAndGain(
+        const Vec3& source_pos, float max_dist = 7200.0f, float min_gain = 0.16f) const noexcept;
 
     // Direct lock-free gameplay triggers (also usable by deterministic tests without audio hardware).
     void SetEngineParams(bool active, float speed_norm, float throttle, bool boosting) noexcept;
+    void SetNearbyCarAudio(bool active, float speed_norm, bool boosting, float pan, float gain) noexcept;
     void SetDriftIntensity(float intensity_01) noexcept;
-    void TriggerImpact(float strength_01) noexcept;
-    void TriggerWallImpact(float strength_01, bool is_car_car = false) noexcept;
+    void TriggerImpact(float strength_01, float pan = 0.0f) noexcept;
+    void TriggerWallImpact(float strength_01, bool is_car_car = false, float pan = 0.0f) noexcept;
     void TriggerJump(bool is_flip = false) noexcept;
-    void TriggerGoal() noexcept;
+    void TriggerGoal(float pan = 0.0f) noexcept;
     void TriggerCountdownBeep(bool is_go) noexcept;
     void TriggerBoostPickup(bool is_large = false) noexcept;
-    void TriggerDemo() noexcept;
+    void TriggerDemo(float pan = 0.0f, float gain = 1.0f) noexcept;
     void TriggerSupersonic() noexcept;
+    void TriggerLast10Tick(int8_t seconds_left) noexcept;
+    void TriggerMatchEndBuzzer() noexcept;
+    void TriggerRumbleItem(RumbleItem item, float pan = 0.0f, float gain = 1.0f) noexcept;
+    void TriggerHeavyLanding(float strength_01, float pan = 0.0f) noexcept;
 
     // Lock-free UI sound effects (hover, select, option toggle, back, garage equip)
     void TriggerUi(UiSound sound) noexcept;
@@ -115,7 +128,11 @@ private:
     enum class InternalSfx : uint8_t {
         FromSfxId = 0,
         WallImpact,
-        CarImpact
+        CarImpact,
+        Last10Tick,
+        MatchEndBuzzer,
+        RumbleFx,
+        HeavyLanding
     };
 
     struct PlayCmd {
@@ -123,6 +140,7 @@ private:
         InternalSfx internal = InternalSfx::FromSfxId;
         float gain = 1.0f;
         float pitch = 1.0f;
+        float pan = 0.0f;
     };
 
     struct SampleVoice {
@@ -138,7 +156,7 @@ private:
 
     static void SDLCALL AudioCallback(void* userdata, Uint8* stream, int len) noexcept;
     void PushCmd(SfxId id, float gain = 1.0f, float pitch = 1.0f,
-                 InternalSfx internal = InternalSfx::FromSfxId) noexcept;
+                 InternalSfx internal = InternalSfx::FromSfxId, float pan = 0.0f) noexcept;
     void StartVoiceOrFallback(const PlayCmd& cmd) noexcept;
     float NextNoise() noexcept;
     float NextPitchJitter(float min_pitch = 0.92f, float max_pitch = 1.08f) noexcept;
@@ -162,6 +180,17 @@ private:
     std::atomic<float> engine_throttle_{0.0f};
     std::atomic<float> boost_active_{0.0f};
     std::atomic<float> drift_intensity_{0.0f};
+    std::atomic<bool> nearby_active_{false};
+    std::atomic<float> nearby_speed_{0.0f};
+    std::atomic<float> nearby_boost_{0.0f};
+    std::atomic<float> nearby_pan_{0.0f};
+    std::atomic<float> nearby_gain_{0.0f};
+
+    // Main-thread 3D listener pose for spatial panning & distance rolloff
+    Vec3 listener_pos_{0.0f, -1500.0f, 400.0f};
+    Vec3 listener_fwd_{0.0f, 1.0f, 0.0f};
+    Vec3 listener_right_{1.0f, 0.0f, 0.0f};
+    bool has_listener_ = false;
 
     // Audio-thread-only polyphonic WAV playback pool (no locks, zero allocations)
     std::array<SampleVoice, MAX_VOICES> voices_{};
@@ -215,6 +244,7 @@ private:
     float impact_str_ = 0.5f;
     float impact_gain_ = 1.0f;
     float impact_pitch_ = 1.0f;
+    float impact_pan_ = 0.0f;
     float impact_lp_ = 0.0f;
 
     float wall_env_ = 0.0f;
@@ -224,6 +254,7 @@ private:
     float wall_phase_c_ = 0.0f;
     float wall_gain_ = 0.8f;
     float wall_pitch_ = 1.0f;
+    float wall_pan_ = 0.0f;
     float wall_lp_ = 0.0f;
     float wall_hp_ = 0.0f;
     bool wall_is_car_ = false;
@@ -238,6 +269,7 @@ private:
 
     float goal_env_ = 0.0f;
     float goal_t_ = 0.0f;
+    float goal_pan_ = 0.0f;
     float goal_sub_phase_ = 0.0f;
     float goal_phase_a_ = 0.0f;
     float goal_phase_b_ = 0.0f;
@@ -251,8 +283,16 @@ private:
     float demo_env_ = 0.0f;
     float demo_phase_ = 0.0f;
     float demo_pitch_ = 1.0f;
+    float demo_gain_ = 1.0f;
+    float demo_pan_ = 0.0f;
     float demo_lp_l_ = 0.0f;
     float demo_lp_r_ = 0.0f;
+
+    // Spatialized nearby opponent/teammate engine & boost
+    float nearby_eng_phase_ = 0.0f;
+    float nearby_boost_lp_ = 0.0f;
+    float nearby_boost_hp_ = 0.0f;
+    float smooth_nearby_gain_ = 0.0f;
 
     float super_env_ = 0.0f;
     float super_phase_ = 0.0f;
@@ -289,6 +329,30 @@ private:
     bool prev_goal_scored_ = false;
     int prev_countdown_sec_ = -1;
     MatchPhase prev_phase_ = MatchPhase::MainMenu;
+    std::array<RumbleItem, cfg::MAX_CARS> prev_rumble_fx_{};
+    bool prev_human_on_ground_ = true;
+    float prev_human_vel_z_ = 0.0f;
+
+    // Additional procedural voices: Last 10s, Match End Buzzer, Rumble FX, Heavy Landing
+    float rumble_env_ = 0.0f;
+    float rumble_t_ = 0.0f;
+    float rumble_pan_ = 0.0f;
+    float rumble_gain_ = 1.0f;
+    float rumble_phase_a_ = 0.0f;
+    float rumble_phase_b_ = 0.0f;
+    float rumble_lp_ = 0.0f;
+    RumbleItem rumble_fx_kind_ = RumbleItem::None;
+
+    float buzzer_env_ = 0.0f;
+    float buzzer_t_ = 0.0f;
+    float buzzer_phase_a_ = 0.0f;
+    float buzzer_phase_b_ = 0.0f;
+
+    float land_env_ = 0.0f;
+    float land_phase_ = 0.0f;
+    float land_pan_ = 0.0f;
+    float land_gain_ = 1.0f;
+    float land_lp_ = 0.0f;
 };
 
 } // namespace rl

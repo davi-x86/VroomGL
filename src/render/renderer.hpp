@@ -135,6 +135,8 @@ private:
                        const Vec3& finish_params, int surface_mode);
     void DrawBallIndicators(const BallState& ball, const HeatseekerState& hs,
                             const std::array<FrustumPlane, 6>& frustum);
+    void DrawRumbleEffects(const PhysicsSnapshot& snap, const MatchState& match,
+                           const Mat4& view_proj, float time_sec) noexcept;
     void DrawScenePass(const PhysicsSnapshot& snap,
                        const MatchState& match,
                        const Camera& cam,
@@ -181,6 +183,13 @@ private:
     GpuMesh boost_base_;
     GpuMesh indicator_ring_;
     GpuMesh spikes_;
+    GpuMesh rumble_glove_;
+    GpuMesh rumble_boot_;
+    GpuMesh rumble_plunger_;
+    GpuMesh rumble_hook_;
+    GpuMesh rumble_magnet_;
+    GpuMesh rumble_ice_cage_;
+    GpuMesh rumble_cable_;
 
     DecalManager decals_;
     ParticleSystem particles_;

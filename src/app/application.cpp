@@ -1199,10 +1199,39 @@ int Application::Run() {
                             RumbleCommand{});
                     }
                 }
+                audio_.SetListener(
+                    cameras_[0].Position(),
+                    cameras_[0].Target() - cameras_[0].Position(),
+                    cameras_[0].Up());
+                if (window_focused_) {
+                    float best_d2 = 4500.0f * 4500.0f;
+                    const CarState* nearest = nullptr;
+                    const Vec3 listener_p = cameras_[0].Position();
+                    for (uint8_t c = 0; c < latest_snap.num_cars && c < cfg::MAX_CARS; ++c) {
+                        if (c == human_car_ids[0] || latest_snap.cars[c].is_demolished) {
+                            continue;
+                        }
+                        const float d2 = (latest_snap.cars[c].pos - listener_p).LengthSq();
+                        if (d2 < best_d2) {
+                            best_d2 = d2;
+                            nearest = &latest_snap.cars[c];
+                        }
+                    }
+                    if (nearest) {
+                        const auto [n_pan, n_gain] = audio_.ComputeSpatialPanAndGain(nearest->pos, 4500.0f, 0.0f);
+                        audio_.SetNearbyCarAudio(true, nearest->vel.Length() / cfg::CAR_MAX_SPEED,
+                                                 nearest->is_boosting || nearest->disruptor_active,
+                                                 n_pan, n_gain * 0.55f);
+                    } else {
+                        audio_.SetNearbyCarAudio(false, 0.0f, false, 0.0f, 0.0f);
+                    }
+                }
                 audio_.UpdateFromGameEvents(frame_events_, human_car_ids[0]);
+                audio_.UpdateRumbleAndLandingAudio(latest_snap, latest_ms, human_car_ids[0]);
                 if (!window_focused_) {
                     audio_.SetEngineParams(false, 0.0f, 0.0f, false);
                     audio_.SetDriftIntensity(0.0f);
+                    audio_.SetNearbyCarAudio(false, 0.0f, false, 0.0f, 0.0f);
                 }
             } else {
                 game_feel_.Reset();
@@ -1214,11 +1243,13 @@ int Application::Run() {
                 }
                 if (latest_ms.phase == MatchPhase::MatchOver) {
                     audio_.UpdateFromGameEvents(frame_events_, human_car_ids[0]);
+                audio_.UpdateRumbleAndLandingAudio(latest_snap, latest_ms, human_car_ids[0]);
                 }
             }
         } else {
             audio_.SetEngineParams(false, 0.0f, 0.0f, false);
             audio_.SetDriftIntensity(0.0f);
+            audio_.SetNearbyCarAudio(false, 0.0f, false, 0.0f, 0.0f);
             renderer_.SetCarVisualTilts({});
             for (uint8_t p = 0; p < cfg::MAX_LOCAL_PLAYERS; ++p) {
                 GameFeelSystem::ApplyRumble(
@@ -1575,10 +1606,16 @@ int Application::Run() {
                             match_state.car_loadouts[c].trail);
                     }
                 }
+                audio_.SetListener(
+                    cameras_[0].Position(),
+                    cameras_[0].Target() - cameras_[0].Position(),
+                    cameras_[0].Up());
                 audio_.UpdateFromFrame(render_snap, match_state, rep_ev, CarInput{}, render_hid);
+                audio_.UpdateRumbleAndLandingAudio(render_snap, match_state, render_hid);
                 if (!window_focused_) {
                     audio_.SetEngineParams(false, 0.0f, 0.0f, false);
                     audio_.SetDriftIntensity(0.0f);
+                    audio_.SetNearbyCarAudio(false, 0.0f, false, 0.0f, 0.0f);
                 }
             }
         } else if (use_splitscreen) {
@@ -1621,6 +1658,10 @@ int Application::Run() {
                 }
                 const CarInput cin = input_.SamplePlayerInput(0u, 1u, settings_.bindings);
                 StepEvents dummy_ev{};
+                audio_.SetListener(
+                    cameras_[0].Position(),
+                    cameras_[0].Target() - cameras_[0].Position(),
+                    cameras_[0].Up());
                 audio_.UpdateFromFrame(render_snap, match_state, dummy_ev, cin, render_hid);
             }
             renderer_.Particles().Update(frame_dt_f);

@@ -44,6 +44,7 @@ public:
         const Vec3& ang_vel = Vec3{});
 
     void SetBallExternalAccel(const Vec3& accel) noexcept;
+    void SetRumbleSnapshotState(const RumbleState& rumble) noexcept { rumble_snapshot_ = rumble; }
 
     [[nodiscard]] const Arena& GetArena() const noexcept { return arena_; }
     [[nodiscard]] const std::array<BoostPadState, cfg::NUM_BOOST_PADS>& GetBoostPads() const noexcept {
@@ -87,6 +88,7 @@ private:
     uint32_t tick_count_ = 0;
 
     StepEvents last_events_{};
+    RumbleState rumble_snapshot_{};
     PhysicsSnapshot prev_snapshot_{};
     PhysicsSnapshot curr_snapshot_{};
     ReplayRingBuffer replay_buffer_{};

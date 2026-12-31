@@ -761,6 +761,7 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
 
     if (config_.mode == GameMode::Rumble) {
         rumble_.PreStep(state_, world_, frame_inputs_, cfg::DT);
+        world_.SetRumbleSnapshotState(state_.rumble);
     }
     if (config_.mode == GameMode::Heatseeker) {
         heatseeker_.PreStep(state_, world_);
