@@ -541,6 +541,77 @@ void Camera::UpdateReplay(float dt, const PhysicsSnapshot& snap, int8_t scorer_c
     ApplyShake(clamped_dt, ball_pos);
 }
 
+void Camera::ResetDirector(const PhysicsSnapshot& snap) noexcept {
+    const Vec3 ball_pos = snap.ball.pos;
+    const float side_sign = (ball_pos.x >= 0.0f) ? -1.0f : 1.0f;
+    const Vec3 raw_eye{
+        std::clamp(ball_pos.x + side_sign * 2100.0f, -3450.0f, 3450.0f),
+        std::clamp(ball_pos.y * 0.65f, -3800.0f, 3800.0f),
+        std::clamp(ball_pos.z + 640.0f, 480.0f, 1250.0f)
+    };
+    eye_ = ClampCameraPosition(raw_eye, ball_pos);
+    target_ = ball_pos + Vec3{0.0f, 0.0f, 40.0f};
+    smoothed_pivot_ = target_;
+    smoothed_look_dir_ = (target_ - eye_).NormalizedSafe(Vec3::UnitY());
+    up_ = Vec3::UnitZ();
+    fwd_vel_ = {};
+    look_vel_ = {};
+    pivot_vel_ = {};
+    height_vel_ = 0.0f;
+    dist_vel_ = 0.0f;
+    dynamic_fov_boost_ = 0.0f;
+    boost_active_ = false;
+    initialized_ = true;
+}
+
+void Camera::UpdateDirector(float dt, const PhysicsSnapshot& snap) noexcept {
+    const float clamped_dt = std::isfinite(dt) ? std::clamp(dt, 0.0001f, 0.1f) : 0.0001f;
+    if (!initialized_) {
+        ResetDirector(snap);
+    }
+
+    const Vec3 ball_pos = snap.ball.pos;
+    // Find closest active car to the ball to anchor broadcast framing
+    int closest_idx = -1;
+    float best_d2 = 1e30f;
+    for (uint8_t i = 0; i < snap.num_cars && i < cfg::MAX_CARS; ++i) {
+        if (snap.cars[i].is_demolished) {
+            continue;
+        }
+        const float d2 = Vec3::DistanceSq(snap.cars[i].pos, ball_pos);
+        if (d2 < best_d2) {
+            best_d2 = d2;
+            closest_idx = static_cast<int>(i);
+        }
+    }
+
+    Vec3 focus = ball_pos;
+    if (closest_idx >= 0 && best_d2 < 2400.0f * 2400.0f) {
+        focus = Vec3::Lerp(ball_pos, snap.cars[static_cast<size_t>(closest_idx)].pos, 0.25f);
+    }
+
+    // Elevated broadcast camera on the far side of the ball's X so both goals and midfield stay clear
+    const float side_sign = (ball_pos.x >= 0.0f) ? -1.0f : 1.0f;
+    const float goal_prox = std::clamp((std::fabs(ball_pos.y) - 2600.0f) / 2200.0f, 0.0f, 1.0f);
+    const float lat_dist = 2350.0f - 550.0f * goal_prox;
+    const float y_pull = std::clamp(focus.y * (0.68f - 0.16f * goal_prox), -3750.0f, 3750.0f);
+    const Vec3 desired_eye_raw{
+        std::clamp(focus.x * 0.35f + side_sign * lat_dist, -3450.0f, 3450.0f),
+        y_pull,
+        std::clamp(focus.z * 0.55f + 560.0f + 160.0f * (1.0f - goal_prox), 460.0f, 1320.0f)
+    };
+    const Vec3 desired_eye = ClampCameraPosition(desired_eye_raw, focus);
+    const Vec3 desired_target = focus + Vec3{0.0f, 0.0f, 36.0f};
+
+    const float alpha_pos = 1.0f - std::exp(-3.4f * clamped_dt);
+    const float alpha_tgt = 1.0f - std::exp(-8.5f * clamped_dt);
+    eye_ = Vec3::Lerp(eye_, desired_eye, alpha_pos);
+    target_ = Vec3::Lerp(target_, desired_target, alpha_tgt);
+    up_ = Vec3::UnitZ();
+    dynamic_fov_boost_ *= std::exp(-4.0f * clamped_dt);
+    ApplyShake(clamped_dt, focus);
+}
+
 void Camera::SetMenuOrbit(float time_sec) noexcept {
     const float angle = time_sec * 0.16f;
     eye_ = Vec3{std::cos(angle) * 2900.0f, std::sin(angle) * 3400.0f, 1100.0f + 180.0f * std::sin(time_sec * 0.3f)};

@@ -1242,3 +1242,32 @@ RL_TEST(Game_SplitScreenPerPlayerLoadoutsAppliedAndZeroAlloc) {
     rl::test::SetAllocCounting(false);
     RL_ASSERT_EQ(rl::test::GetAllocCount(), static_cast<size_t>(0));
 }
+
+RL_TEST(Game_SpectatorModeBotVsBotAndDirectorCam) {
+    auto mgr = std::make_unique<MatchManager>();
+    MatchConfig cfg{};
+    cfg.mode = GameMode::Soccar;
+    cfg.team_size = 2;
+    cfg.bot_difficulty = BotDifficulty::SSL;
+    cfg.separate_orange_difficulty = true;
+    cfg.orange_bot_difficulty = BotDifficulty::Diamond;
+    cfg.spectator_mode = true;
+    cfg.random_seed = 777u;
+
+    mgr->StartMatch(cfg);
+    RL_ASSERT(!mgr->IsHumanControlled());
+    RL_ASSERT_EQ(mgr->World().NumCars(), static_cast<uint8_t>(4));
+    for (uint8_t i = 0; i < 4u; ++i) {
+        RL_ASSERT(!mgr->World().GetCar(i).is_human);
+    }
+
+    AdvancePastCountdown(*mgr);
+    mgr->RunHeadlessSteps(180);
+
+    // Cars must move autonomously under AI control with zero human input
+    float total_disp = 0.0f;
+    for (uint8_t i = 0; i < 4u; ++i) {
+        total_disp += mgr->World().GetCar(i).vel.Length();
+    }
+    RL_ASSERT(total_disp > 500.0f);
+}

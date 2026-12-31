@@ -2167,6 +2167,7 @@ MenuAction MenuHud::HandlePlayHubMenu(BitmapFont& font, int win_w, int win_h,
                 selected_row_ = 0;
                 ret_act = MenuAction::SettingsChanged;
             } else if (i == 1) {
+                settings.spectator_mode = false;
                 if (settings.local_players < 2u) {
                     settings.local_players = 2u;
                 }
@@ -2174,6 +2175,7 @@ MenuAction MenuHud::HandlePlayHubMenu(BitmapFont& font, int win_w, int win_h,
                 selected_row_ = 0;
                 ret_act = MenuAction::SettingsChanged;
             } else if (i == 2) {
+                settings.spectator_mode = false;
                 if (settings.last_mode == GameMode::Soccar) {
                     settings.last_mode = GameMode::Rumble;
                 }
@@ -3294,11 +3296,14 @@ MenuAction MenuHud::HandlePlaySetupMenu(BitmapFont& font, int win_w, int win_h,
 
     DrawScreenScrim(font, w, h, 0.58f);
 
-    settings.local_players = std::clamp<uint8_t>(settings.local_players, 1u, static_cast<uint8_t>(cfg::MAX_LOCAL_PLAYERS));
-    const bool is_split = (settings.local_players >= 2u);
+    const bool is_spec = settings.spectator_mode;
+    if (!is_spec) {
+        settings.local_players = std::clamp<uint8_t>(settings.local_players, 1u, static_cast<uint8_t>(cfg::MAX_LOCAL_PLAYERS));
+    }
+    const bool is_split = !is_spec && (settings.local_players >= 2u);
 
     auto enforce_min_team_size = [&]() {
-        if (settings.local_players >= 2u) {
+        if (is_split) {
             uint8_t min_ts = 1u;
             if (settings.local_team_split == LocalTeamSplit::Coop) {
                 min_ts = (settings.local_players <= 3u) ? settings.local_players : 2u;
@@ -3312,8 +3317,8 @@ MenuAction MenuHud::HandlePlaySetupMenu(BitmapFont& font, int win_w, int win_h,
     };
     enforce_min_team_size();
 
-    // Core (4): Mode, Team Size, Difficulty, Players | More Options: Arena (+ Layout & TeamSplit when 2P+)
-    const int extra_opts = show_more_options_ ? (is_split ? 3 : 1) : 0;
+    // Core (4): Mode, Team Size, Difficulty/Blue Bots, Players | More Options: Arena (+ Orange Bots when Spectate, or Layout & TeamSplit when 2P+)
+    const int extra_opts = show_more_options_ ? (is_spec ? 2 : (is_split ? 3 : 1)) : 0;
     const int num_selectors = 4 + extra_opts;
     const int more_row = num_selectors;
     const int cta_row = more_row + 1;
@@ -3327,11 +3332,14 @@ MenuAction MenuHud::HandlePlaySetupMenu(BitmapFont& font, int win_w, int win_h,
     const float pw = std::clamp(w * 0.45f, 450.0f, 580.0f);
     const float px = (w - pw) * 0.5f;
     char hdr_badge[64]{};
-    std::snprintf(hdr_badge, sizeof(hdr_badge), "%s %uv%u",
-                  ModeName(settings.last_mode), settings.last_team_size, settings.last_team_size);
-    DrawUnifiedHeaderBar(sdf_ui_, font, px, 22.0f, pw, "QUICK MATCH",
-                         is_split ? "SPLITSCREEN EXHIBITION + 60s CAR BUILDER" : "EXHIBITION MATCH VS BOTS",
-                         0.16f, 0.74f, 1.00f, hdr_badge, ProceduralArt::VectorIcon::Arrow);
+    std::snprintf(hdr_badge, sizeof(hdr_badge), "%s %uv%u%s",
+                  ModeName(settings.last_mode), settings.last_team_size, settings.last_team_size,
+                  is_spec ? " [SPEC]" : "");
+    DrawUnifiedHeaderBar(sdf_ui_, font, px, 22.0f, pw, is_spec ? "SPECTATOR MATCH" : "QUICK MATCH",
+                         is_spec ? "WATCH BOT VS BOT WITH DIRECTOR & PLAYER CAMS"
+                                 : (is_split ? "SPLITSCREEN EXHIBITION + 60s CAR BUILDER" : "EXHIBITION MATCH VS BOTS"),
+                         is_spec ? 0.88f : 0.16f, is_spec ? 0.44f : 0.74f, 1.00f,
+                         hdr_badge, ProceduralArt::VectorIcon::Arrow);
 
     const float py = 92.0f + (1.0f - EaseOutCubic(screen_fade_)) * 12.0f;
     const float ph = std::min(show_more_options_ ? (is_split ? 558.0f : 486.0f) : 444.0f, h - kFooterHeight - 92.0f - 16.0f);
@@ -3418,9 +3426,9 @@ MenuAction MenuHud::HandlePlaySetupMenu(BitmapFont& font, int win_w, int win_h,
             action = MenuAction::SettingsChanged;
         }
     }
-    // 2: Difficulty
+    // 2: Difficulty (or Blue Bots when Spectating)
     {
-        const int d = draw_selector(row_idx++, "DIFFICULTY",
+        const int d = draw_selector(row_idx++, is_spec ? "BLUE BOTS" : "DIFFICULTY",
                                     DifficultyName(settings.last_difficulty),
                                     DifficultyColor(settings.last_difficulty));
         if (d != 0) {
@@ -3431,16 +3439,22 @@ MenuAction MenuHud::HandlePlaySetupMenu(BitmapFont& font, int win_w, int win_h,
             action = MenuAction::SettingsChanged;
         }
     }
-    // 3: Players
+    // 3: Players (0 = SPECTATE, 1 = 1P SOLO, 2..4 = SPLIT)
     {
-        if (settings.local_players == 1u) std::snprintf(buf, sizeof(buf), "1P SOLO");
+        if (is_spec) std::snprintf(buf, sizeof(buf), "SPECTATE (BOTS)");
+        else if (settings.local_players == 1u) std::snprintf(buf, sizeof(buf), "1P SOLO");
         else std::snprintf(buf, sizeof(buf), "%uP SPLIT", static_cast<unsigned>(settings.local_players));
-        const int d = draw_selector(row_idx++, "PLAYERS", buf, {0.98f, 0.78f, 0.24f});
+        const int d = draw_selector(row_idx++, "PLAYERS", buf,
+                                    is_spec ? Vec3{0.88f, 0.44f, 1.00f} : Vec3{0.98f, 0.78f, 0.24f});
         if (d != 0) {
-            int np = static_cast<int>(settings.local_players) + d;
-            if (np < 1) np = cfg::MAX_LOCAL_PLAYERS;
-            if (np > cfg::MAX_LOCAL_PLAYERS) np = 1;
-            settings.local_players = static_cast<uint8_t>(np);
+            int cur = is_spec ? 0 : static_cast<int>(settings.local_players);
+            int next = (cur + 5 + d) % 5; // 0..4
+            if (next == 0) {
+                settings.spectator_mode = true;
+            } else {
+                settings.spectator_mode = false;
+                settings.local_players = static_cast<uint8_t>(next);
+            }
             enforce_min_team_size();
             PlayUiSfx(UiSound::Toggle);
             action = MenuAction::SettingsChanged;
@@ -3448,6 +3462,18 @@ MenuAction MenuHud::HandlePlaySetupMenu(BitmapFont& font, int win_w, int win_h,
     }
 
     if (show_more_options_) {
+        if (is_spec) {
+            const int d_ob = draw_selector(row_idx++, "ORANGE BOTS",
+                                           DifficultyName(settings.spectator_orange_difficulty),
+                                           DifficultyColor(settings.spectator_orange_difficulty));
+            if (d_ob != 0) {
+                constexpr int kNumDifficulties = 10;
+                int next = (static_cast<int>(settings.spectator_orange_difficulty) + kNumDifficulties + d_ob) % kNumDifficulties;
+                settings.spectator_orange_difficulty = static_cast<BotDifficulty>(next);
+                PlayUiSfx(UiSound::Toggle);
+                action = MenuAction::SettingsChanged;
+            }
+        }
         const cosmetics::ArenaPalette play_apal = cosmetics::GetArenaPalette(settings.arena_theme);
         const int d_arena = draw_selector(row_idx++, "ARENA",
                                           cosmetics::ArenaThemeName(settings.arena_theme),
@@ -3494,7 +3520,8 @@ MenuAction MenuHud::HandlePlaySetupMenu(BitmapFont& font, int win_w, int win_h,
                                {0.36f, 0.72f, 0.96f, active ? 0.92f : 0.44f}, 1.2f, active ? 5.0f : 0.0f);
         font.DrawTextCentered(r.x + r.w * 0.5f, r.y + 10.0f, 1.18f,
                               show_more_options_ ? "- LESS OPTIONS"
-                                                 : (is_split ? "+ MORE OPTIONS (ARENA, LAYOUT, TEAMS)" : "+ MORE OPTIONS (ARENA)"),
+                                                 : (is_spec ? "+ MORE OPTIONS (ORANGE BOTS, ARENA)"
+                                                            : (is_split ? "+ MORE OPTIONS (ARENA, LAYOUT, TEAMS)" : "+ MORE OPTIONS (ARENA)")),
                               0.78f, 0.90f, 0.98f, 0.96f);
         if ((clicked && r.Contains(static_cast<float>(click_x), static_cast<float>(click_y))) ||
             (active && confirm_edge)) {
@@ -3518,8 +3545,8 @@ MenuAction MenuHud::HandlePlaySetupMenu(BitmapFont& font, int win_w, int win_h,
                                {active ? 0.72f : 0.32f, 1.0f, active ? 0.78f : 0.56f, 0.96f},
                                2.0f, active ? (10.0f + 4.0f * pulse) : 3.0f);
         font.DrawTextCentered(r.x + r.w * 0.5f, r.y + (cta_h - 17.0f) * 0.5f,
-                              is_split ? 1.92f : 2.15f,
-                              is_split ? "BUILD CARS & KICKOFF" : "KICKOFF",
+                              (is_split || is_spec) ? 1.92f : 2.15f,
+                              is_spec ? "WATCH MATCH" : (is_split ? "BUILD CARS & KICKOFF" : "KICKOFF"),
                               1.0f, 1.0f, 1.0f, 1.0f);
         if ((clicked && r.Contains(static_cast<float>(click_x), static_cast<float>(click_y))) ||
             (active && confirm_edge)) {
@@ -5789,6 +5816,34 @@ bool MenuHud::DrawHud(BitmapFont& font,
 
             cur_cy += card_h + card_gap;
         }
+    }
+
+    if (cfg.spectator_mode && !is_replay && match.phase != MatchPhase::MatchOver) {
+        const bool is_director = (human_car_id >= snap.num_cars);
+        const float sx = 20.0f;
+        const float sy = h - 78.0f;
+        char spec_title[64]{};
+        if (is_director) {
+            std::snprintf(spec_title, sizeof(spec_title), "SPECTATOR  //  DIRECTOR CAM");
+        } else {
+            const CarState& wc = snap.cars[human_car_id];
+            std::snprintf(spec_title, sizeof(spec_title), "SPECTATING: %s (%s)  [%s]",
+                          CarDisplayName(match, static_cast<int8_t>(human_car_id)),
+                          (wc.team == Team::Blue) ? "BLUE" : "ORG",
+                          ball_cam ? "BALL CAM" : "CAR CAM");
+        }
+        const char* spec_hint = "[LEFT/RIGHT] SWITCH CAR   [C] BALL/CAR CAM   [ESC] MENU";
+        const float sw = std::max(BitmapFont::MeasureWidth(spec_title, 1.32f),
+                                  BitmapFont::MeasureWidth(spec_hint, 1.00f)) + 30.0f;
+        const float sh = 46.0f;
+        sdf_ui_.DrawChamferBox(sx, sy, sw, sh, 8.0f, kSkewCard * 0.45f,
+                               {0.06f, 0.09f, 0.16f, 0.90f}, {0.03f, 0.05f, 0.10f, 0.92f},
+                               {0.88f, 0.44f, 1.00f, 0.85f}, 1.4f, 4.0f);
+        sdf_ui_.DrawChamferBox(sx + 2.0f, sy + 4.0f, 4.5f, sh - 8.0f, 1.5f, kSkewCard * 0.45f,
+                               {0.88f, 0.44f, 1.00f, 0.98f}, {0.62f, 0.28f, 0.84f, 0.98f},
+                               {0.0f, 0.0f, 0.0f, 0.0f}, 0.0f, 0.0f);
+        font.DrawText(sx + 14.0f, sy + 8.0f, 1.32f, spec_title, 0.94f, 0.80f, 1.00f, 1.0f);
+        font.DrawText(sx + 14.0f, sy + 28.0f, 1.00f, spec_hint, 0.78f, 0.86f, 0.96f, 0.94f);
     }
 
     // 4. Bottom-right Radial Boost Gauge, Bottom-left Ball Cam badge & Rumble slot

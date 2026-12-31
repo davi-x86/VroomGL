@@ -42,6 +42,7 @@ public:
 
     [[nodiscard]] const MatchConfig& Config() const noexcept { return config_; }
     [[nodiscard]] const MatchState& State() const noexcept { return state_; }
+    [[nodiscard]] bool IsHumanControlled() const noexcept { return human_controlled_; }
     [[nodiscard]] uint8_t NumLocalPlayers() const noexcept { return num_local_players_; }
     [[nodiscard]] uint8_t HumanCarId(uint8_t player_idx = 0) const noexcept {
         return (player_idx < num_local_players_) ? human_car_ids_[player_idx] : human_car_id_;

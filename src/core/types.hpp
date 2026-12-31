@@ -551,6 +551,9 @@ struct MatchConfig {
     Team human_team = Team::Blue;
     uint8_t num_local_players = 1; // 1..4 local splitscreen human players
     LocalTeamSplit local_team_split = LocalTeamSplit::Versus;
+    bool spectator_mode = false;
+    bool separate_orange_difficulty = false;
+    BotDifficulty orange_bot_difficulty = BotDifficulty::Gold;
 };
 
 struct MatchState {
@@ -657,6 +660,8 @@ struct UserSettings {
     uint8_t local_players = 1; // 1..4
     SplitScreenLayout split_layout = SplitScreenLayout::Horizontal;
     LocalTeamSplit local_team_split = LocalTeamSplit::Versus;
+    bool spectator_mode = false;
+    BotDifficulty spectator_orange_difficulty = BotDifficulty::NeuralPro;
 };
 
 static_assert(std::is_trivially_copyable_v<ViewportRect>, "ViewportRect must be trivially copyable");
