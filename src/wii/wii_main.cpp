@@ -6,6 +6,7 @@
 #include "wii/wii_audio.hpp"
 
 #include <gccore.h>
+#include <ogc/lwp_watchdog.h>
 #include <wiiuse/wpad.h>
 
 #include <algorithm>
@@ -248,6 +249,7 @@ int main() {
         }
 
         // 2 ticks at 120 Hz per 60 Hz Wii VSync frame
+        const u64 sim_t0 = gettime();
         rl::StepEvents merged_ev{};
         for (int step = 0; step < 2; ++step) {
             match_mgr->Step(cin);
@@ -273,6 +275,8 @@ int main() {
                 merged_ev.scoring_team = sev.scoring_team;
             }
         }
+        const u64 sim_t1 = gettime();
+        renderer.SetSimTimeMs(static_cast<float>(ticks_to_microsecs(sim_t1 - sim_t0)) * 0.001f);
 
         const rl::MatchState& ms = match_mgr->State();
         const rl::PhysicsSnapshot snap = match_mgr->GetRenderSnapshot(1.0f);

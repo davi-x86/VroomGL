@@ -33,6 +33,8 @@ public:
                      const char* mode_label,
                      float time_sec) noexcept;
 
+    void SetSimTimeMs(float sim_ms) noexcept { last_sim_ms_ = sim_ms; }
+
     void ClearParticles() noexcept;
     void EmitStepEvents(const PhysicsSnapshot& snap, const StepEvents& ev) noexcept;
     void EmitCarEffects(const PhysicsSnapshot& snap, float dt) noexcept;
@@ -87,6 +89,7 @@ private:
 
     std::array<float, cfg::MAX_CARS> wheel_spin_{};
     float last_time_ = 0.0f;
+    float last_sim_ms_ = 0.0f;
     std::array<GxParticle, 256> particles_{};
     size_t particle_cursor_ = 0;
     uint32_t particle_rng_ = 0x517CC1B7u;

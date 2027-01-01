@@ -589,9 +589,10 @@ void GxRenderer::DrawHud(const PhysicsSnapshot& snap, const MatchState& match,
             }
         }
         prev_ticks = now_ticks;
-        std::snprintf(buf, sizeof(buf), "%d FPS", static_cast<int>(std::round(smooth_fps)));
-        DrawFlatQuad2D(w - 92.0f, 14.0f, 74.0f, 22.0f, 10, 16, 28, 195);
-        DrawTextCentered2D(w - 55.0f, 19.0f, 1.6f, buf,
+        std::snprintf(buf, sizeof(buf), "%d FPS  SIM %.1fMS",
+                      static_cast<int>(std::round(smooth_fps)), last_sim_ms_);
+        DrawFlatQuad2D(w - 178.0f, 14.0f, 160.0f, 22.0f, 10, 16, 28, 195);
+        DrawTextCentered2D(w - 98.0f, 19.0f, 1.45f, buf,
                            (smooth_fps >= 54.0f) ? 90 : 255,
                            (smooth_fps >= 54.0f) ? 245 : 190,
                            (smooth_fps >= 54.0f) ? 130 : 75);
@@ -836,17 +837,17 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
     // 4. 2D Orthographic GX HUD (Scoreboard, Clock, Phase Banners, Boost)
     DrawHud(snap, match, human_car_id, cam.IsBallCam(), mode_label);
 
-    // Re-enable Z-write & color-write before EFB clear copy!
+    // Re-enable Z-write & color-write, copy EFB->XFB, THEN wait for GX_DrawDone before presenting!
     GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
     GX_SetColorUpdate(GX_TRUE);
     GX_SetAlphaUpdate(GX_TRUE);
+    GX_CopyDisp(xfb_[fb_idx_], GX_TRUE);
     GX_DrawDone();
 
-    fb_idx_ ^= 1u;
-    GX_CopyDisp(xfb_[fb_idx_], GX_TRUE);
     VIDEO_SetNextFramebuffer(xfb_[fb_idx_]);
     VIDEO_Flush();
     VIDEO_WaitVSync();
+    fb_idx_ ^= 1u;
 }
 
 } // namespace rl::wii
