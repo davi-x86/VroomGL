@@ -35,7 +35,8 @@ public:
 
 private:
     bool CompileDisplayList(const MeshData& mesh, GxDisplayListMesh& out,
-                            const Vec3& tint = {1.0f, 1.0f, 1.0f}) noexcept;
+                            const Vec3& tint = {1.0f, 1.0f, 1.0f},
+                            u8 alpha = 255) noexcept;
     void SetupLighting(const Mtx view_mtx) noexcept;
     void DrawMesh(const GxDisplayListMesh& dl, const Mtx model_view, const Mtx normal_mtx) noexcept;
     void DrawFlatQuad2D(float x, float y, float w, float h, u8 r, u8 g, u8 b, u8 a) noexcept;
