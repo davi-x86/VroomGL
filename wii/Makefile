@@ -15,7 +15,18 @@ CPP_SRCS := \
 	../src/physics/collision.cpp \
 	../src/physics/physics_world.cpp \
 	../src/physics/replay_buffer.cpp \
+	../src/ai/ball_predictor.cpp \
+	../src/ai/pid_controllers.cpp \
+	../src/ai/mechanics.cpp \
+	../src/ai/tactics.cpp \
+	../src/ai/bot_controller.cpp \
 	../src/game/kickoffs.cpp \
+	../src/game/match_stats.cpp \
+	../src/game/soccar_mode.cpp \
+	../src/game/heatseeker_mode.cpp \
+	../src/game/rumble_mode.cpp \
+	../src/game/training_packs.cpp \
+	../src/game/match_manager.cpp \
 	../src/render/camera.cpp \
 	../src/render/mesh_gen.cpp \
 	../src/wii/gx_renderer.cpp \
@@ -24,7 +35,7 @@ CPP_SRCS := \
 OBJS := $(patsubst ../src/%.cpp,$(BUILD)/%.o,$(CPP_SRCS))
 
 INCLUDES := -I../src -I$(LIBOGC_INC)
-CXXFLAGS := $(MACHDEP) -O2 -Wall -Wextra -std=gnu++20 -ffunction-sections -fdata-sections $(INCLUDES)
+CXXFLAGS := $(MACHDEP) -O2 -Wall -Wextra -std=gnu++20 -DVROOM_NO_TELEMETRY -DVROOM_NO_NEURAL -ffunction-sections -fdata-sections $(INCLUDES)
 LDFLAGS  := $(MACHDEP) -Wl,-Map,$(BUILD)/$(TARGET).map -Wl,--gc-sections
 LIBPATHS := -L$(LIBOGC_LIB)
 LIBS     := -lwiiuse -lbte -logc -lm

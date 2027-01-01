@@ -1,7 +1,37 @@
 #pragma once
 
-#include "bridge/rl_obs_builder.hpp"
 #include "core/types.hpp"
+
+#if defined(GEKKO) || defined(VROOM_NO_TELEMETRY)
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace rl {
+
+class PhysicsWorld;
+
+// Console/no-telemetry stub: zero memory overhead, zero disk I/O.
+class PlayerDataRecorder {
+public:
+    PlayerDataRecorder() noexcept = default;
+    void BeginSession(GameMode, uint8_t) noexcept {}
+    void RecordMatchTick(const PhysicsWorld&, const MatchState&,
+                         const std::array<CarInput, cfg::MAX_CARS>&,
+                         const std::array<BotDifficulty, cfg::MAX_CARS>&,
+                         uint8_t, bool, uint32_t) noexcept {}
+    void OnPostStepEvents(const StepEvents&, const MatchState&) noexcept {}
+    void FlushToDisk() noexcept {}
+    [[nodiscard]] size_t SampleCount() const noexcept { return 0; }
+    [[nodiscard]] bool IsActive() const noexcept { return false; }
+};
+
+} // namespace rl
+
+#else
+
+#include "bridge/rl_obs_builder.hpp"
 
 #include <array>
 #include <cstdint>
@@ -111,3 +141,5 @@ private:
 };
 
 } // namespace rl
+
+#endif // defined(GEKKO) || defined(VROOM_NO_TELEMETRY)

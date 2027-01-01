@@ -1,7 +1,9 @@
 #include "wii/gx_renderer.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <malloc.h>
@@ -12,6 +14,68 @@ namespace {
 
 constexpr u32 kFifoSize = 256u * 1024u;
 constexpr f32 kPi = 3.1415926535f;
+
+// Compact 5x7 uppercase/digit/symbol bitmap font (each byte = 5-bit row, MSB on left)
+struct Glyph5x7 {
+    char ch;
+    u8 rows[7];
+};
+
+constexpr Glyph5x7 kFont5x7[] = {
+    {'0', {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}},
+    {'1', {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}},
+    {'2', {0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F}},
+    {'3', {0x1F, 0x02, 0x04, 0x06, 0x01, 0x11, 0x0E}},
+    {'4', {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}},
+    {'5', {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}},
+    {'6', {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}},
+    {'7', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}},
+    {'8', {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}},
+    {'9', {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}},
+    {'A', {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
+    {'B', {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E}},
+    {'C', {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E}},
+    {'D', {0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C}},
+    {'E', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F}},
+    {'F', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}},
+    {'G', {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F}},
+    {'H', {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
+    {'I', {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E}},
+    {'J', {0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C}},
+    {'K', {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}},
+    {'L', {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F}},
+    {'M', {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11}},
+    {'N', {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11}},
+    {'O', {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},
+    {'P', {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10}},
+    {'Q', {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D}},
+    {'R', {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11}},
+    {'S', {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E}},
+    {'T', {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
+    {'U', {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},
+    {'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04}},
+    {'W', {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11}},
+    {'X', {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}},
+    {'Y', {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}},
+    {'Z', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}},
+    {':', {0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00}},
+    {'!', {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04}},
+    {'-', {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}},
+    {'+', {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00}},
+    {'/', {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10}},
+    {'|', {0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
+    {'.', {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C}},
+};
+
+const u8* LookupGlyph(char c) noexcept {
+    const char uc = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    for (const auto& g : kFont5x7) {
+        if (g.ch == uc) {
+            return g.rows;
+        }
+    }
+    return nullptr;
+}
 
 inline void Mat4ToGxMtx(const Mat4& src, Mtx dst) noexcept {
     for (int r = 0; r < 3; ++r) {
@@ -73,7 +137,6 @@ bool GxRenderer::Initialize() noexcept {
     std::memset(gp_fifo_, 0, kFifoSize);
     GX_Init(gp_fifo_, kFifoSize);
 
-    // Rich stadium sky clear color + max 24-bit depth
     const GXColor bg{22, 54, 108, 255};
     GX_SetCopyClear(bg, GX_MAX_Z24);
 
@@ -93,7 +156,6 @@ bool GxRenderer::Initialize() noexcept {
         GX_SetPixelFmt(GX_PF_RGB8_Z24, GX_ZC_LINEAR);
     }
 
-    // GX uses opposite winding to OpenGL: GX_CULL_FRONT keeps CCW triangles (OpenGL GL_BACK)
     GX_SetCullMode(GX_CULL_FRONT);
     GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
     GX_SetColorUpdate(GX_TRUE);
@@ -101,7 +163,6 @@ bool GxRenderer::Initialize() noexcept {
     GX_CopyDisp(xfb_[fb_idx_], GX_TRUE);
     GX_SetDispCopyGamma(GX_GM_1_0);
 
-    // Vertex format 0: 3D Pos (f32) + Normal (f32) + Color (RGBA8)
     GX_ClearVtxDesc();
     GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
     GX_SetVtxDesc(GX_VA_NRM, GX_DIRECT);
@@ -110,7 +171,6 @@ bool GxRenderer::Initialize() noexcept {
     GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_NRM, GX_NRM_XYZ, GX_F32, 0);
     GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
 
-    // Vertex format 1: 2D Orthographic HUD (f32 XYZ + RGBA8)
     GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
     GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
 
@@ -122,11 +182,12 @@ bool GxRenderer::Initialize() noexcept {
     GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
     GX_InvVtxCache();
 
-    // Build static GX Display Lists from VroomGL's procedural MeshGen
+    const MeshData octane = mesh_gen::GenerateOctaneCar();
     bool ok = true;
     ok = ok && CompileDisplayList(mesh_gen::GenerateArenaFloor(), arena_floor_dl_, {1.0f, 1.0f, 1.0f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateArenaWalls(), arena_walls_dl_, {0.88f, 0.94f, 1.0f}, 145);
-    ok = ok && CompileDisplayList(mesh_gen::GenerateOctaneCar(), car_body_dl_, {0.16f, 0.56f, 1.0f}, 255);
+    ok = ok && CompileDisplayList(octane, car_blue_dl_, {0.14f, 0.56f, 1.0f}, 255);
+    ok = ok && CompileDisplayList(octane, car_orange_dl_, {1.0f, 0.44f, 0.10f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateWheel(15.5f, 12.0f, 12), wheel_dl_, {1.0f, 1.0f, 1.0f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateBall(cfg::BALL_RADIUS, 2), ball_dl_, {1.0f, 1.0f, 1.0f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateBoostPadBase(14), pad_active_dl_, {1.0f, 0.78f, 0.18f}, 255);
@@ -140,7 +201,8 @@ bool GxRenderer::Initialize() noexcept {
 void GxRenderer::Shutdown() noexcept {
     arena_floor_dl_.Destroy();
     arena_walls_dl_.Destroy();
-    car_body_dl_.Destroy();
+    car_blue_dl_.Destroy();
+    car_orange_dl_.Destroy();
     wheel_dl_.Destroy();
     ball_dl_.Destroy();
     pad_active_dl_.Destroy();
@@ -161,9 +223,8 @@ bool GxRenderer::CompileDisplayList(const MeshData& mesh, GxDisplayListMesh& out
     }
 
     const u32 num_idx = static_cast<u32>(mesh.indices.size());
-    constexpr u32 kMaxChunkVerts = 30000u; // Multiple of 3, safely below u16 limit (65535)
+    constexpr u32 kMaxChunkVerts = 30000u;
     const u32 num_chunks = (num_idx + kMaxChunkVerts - 1u) / kMaxChunkVerts;
-    // 28 bytes per vertex (3*f32 + 3*f32 + 4*u8) + generous padding for GX display list bug avoidance
     const u32 raw_cap = num_idx * 28u + num_chunks * 16u + 4096u;
     const u32 aligned_cap = (raw_cap + 31u) & ~31u;
     void* buf = memalign(32, aligned_cap);
@@ -206,7 +267,6 @@ bool GxRenderer::CompileDisplayList(const MeshData& mesh, GxDisplayListMesh& out
 }
 
 void GxRenderer::SetupLighting(const Mtx view_mtx) noexcept {
-    // Primary stadium sun directional light (above and slightly angled)
     GXLightObj l0;
     guVector ldir0{0.32f, 0.24f, 0.92f};
     guVecNormalize(&ldir0);
@@ -218,7 +278,6 @@ void GxRenderer::SetupLighting(const Mtx view_mtx) noexcept {
     GX_InitLightDistAttn(&l0, 0.0f, 1.0f, GX_DA_OFF);
     GX_LoadLightObj(&l0, GX_LIGHT0);
 
-    // Secondary soft cool fill light from opposite side
     GXLightObj l1;
     guVector ldir1{-0.55f, -0.40f, 0.45f};
     guVecNormalize(&ldir1);
@@ -256,7 +315,37 @@ void GxRenderer::DrawFlatQuad2D(float x, float y, float w, float h, u8 r, u8 g, 
     GX_End();
 }
 
-void GxRenderer::DrawHud(const CarState& car, bool ball_cam) noexcept {
+void GxRenderer::DrawText2D(float x, float y, float scale, const char* text, u8 r, u8 g, u8 b, u8 a) noexcept {
+    if (!text) return;
+    float cx = x;
+    for (const char* p = text; *p; ++p) {
+        if (*p == ' ') {
+            cx += 6.0f * scale;
+            continue;
+        }
+        if (const u8* rows = LookupGlyph(*p)) {
+            for (int ry = 0; ry < 7; ++ry) {
+                const u8 bits = rows[ry];
+                for (int rx = 0; rx < 5; ++rx) {
+                    if (bits & (0x10u >> rx)) {
+                        DrawFlatQuad2D(cx + rx * scale, y + ry * scale, scale, scale, r, g, b, a);
+                    }
+                }
+            }
+        }
+        cx += 6.0f * scale;
+    }
+}
+
+void GxRenderer::DrawTextCentered2D(float cx, float y, float scale, const char* text, u8 r, u8 g, u8 b, u8 a) noexcept {
+    if (!text) return;
+    const size_t len = std::strlen(text);
+    const float w = (len > 0) ? (static_cast<float>(len) * 6.0f - 1.0f) * scale : 0.0f;
+    DrawText2D(cx - w * 0.5f, y, scale, text, r, g, b, a);
+}
+
+void GxRenderer::DrawHud(const PhysicsSnapshot& snap, const MatchState& match,
+                         uint8_t human_car_id, bool ball_cam, const char* mode_label) noexcept {
     const f32 w = static_cast<f32>(ScreenWidth());
     const f32 h = static_cast<f32>(ScreenHeight());
 
@@ -278,26 +367,85 @@ void GxRenderer::DrawHud(const CarState& car, bool ball_cam) noexcept {
     GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
     GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
 
-    // Boost bar (bottom-right)
-    const f32 bw = 180.0f;
-    const f32 bh = 20.0f;
-    const f32 bx = w - bw - 28.0f;
-    const f32 by = h - bh - 26.0f;
-    DrawFlatQuad2D(bx - 3.0f, by - 3.0f, bw + 6.0f, bh + 6.0f, 10, 18, 32, 210);
-    const f32 frac = std::clamp(car.boost / cfg::CAR_BOOST_MAX, 0.0f, 1.0f);
-    const u8 br = 255;
-    const u8 bg = car.is_supersonic ? 215 : 148;
-    const u8 bb = car.is_supersonic ? 75  : 36;
-    DrawFlatQuad2D(bx, by, bw * frac, bh, br, bg, bb, 240);
+    // 1. Top Scoreboard & Clock
+    const f32 sb_w = 240.0f;
+    const f32 sb_h = 34.0f;
+    const f32 sb_x = (w - sb_w) * 0.5f;
+    const f32 sb_y = 14.0f;
+    DrawFlatQuad2D(sb_x, sb_y, sb_w, sb_h, 10, 16, 28, 215);
+    DrawFlatQuad2D(sb_x, sb_y, 68.0f, sb_h, 24, 102, 224, 220);
+    DrawFlatQuad2D(sb_x + sb_w - 68.0f, sb_y, 68.0f, sb_h, 232, 102, 24, 220);
 
-    // Ball Cam indicator pill (bottom-left)
-    const f32 cx = 28.0f;
-    const f32 cy = h - 46.0f;
-    DrawFlatQuad2D(cx, cy, 96.0f, 20.0f, 10, 18, 32, 210);
-    if (ball_cam) {
-        DrawFlatQuad2D(cx + 4.0f, cy + 4.0f, 88.0f, 12.0f, 40, 200, 255, 235);
+    char buf[64]{};
+    std::snprintf(buf, sizeof(buf), "%d", match.blue_score);
+    DrawTextCentered2D(sb_x + 34.0f, sb_y + 8.0f, 2.5f, buf, 255, 255, 255);
+    std::snprintf(buf, sizeof(buf), "%d", match.orange_score);
+    DrawTextCentered2D(sb_x + sb_w - 34.0f, sb_y + 8.0f, 2.5f, buf, 255, 255, 255);
+
+    if (match.mode == GameMode::FreePlay) {
+        DrawTextCentered2D(w * 0.5f, sb_y + 10.0f, 2.0f, "FREE", 120, 240, 190);
     } else {
-        DrawFlatQuad2D(cx + 4.0f, cy + 4.0f, 88.0f, 12.0f, 175, 190, 215, 200);
+        const int sec_tot = std::max(0, static_cast<int>(std::ceil(match.time_remaining)));
+        const int mm = sec_tot / 60;
+        const int ss = sec_tot % 60;
+        if (match.is_overtime) {
+            std::snprintf(buf, sizeof(buf), "+%d:%02d", mm, ss);
+            DrawTextCentered2D(w * 0.5f, sb_y + 10.0f, 2.1f, buf, 255, 215, 70);
+        } else {
+            std::snprintf(buf, sizeof(buf), "%d:%02d", mm, ss);
+            DrawTextCentered2D(w * 0.5f, sb_y + 10.0f, 2.1f, buf, 240, 245, 255);
+        }
+    }
+
+    // 2. Top-left Mode & Controls Badge
+    if (mode_label && mode_label[0] != '\0') {
+        DrawFlatQuad2D(18.0f, 14.0f, 178.0f, 34.0f, 10, 16, 28, 195);
+        DrawText2D(24.0f, 19.0f, 1.5f, mode_label, 120, 225, 255);
+        DrawText2D(24.0f, 33.0f, 1.2f, "DPAD: MODE/BOT", 190, 205, 225);
+    }
+
+    // 3. Center Phase Banners (Countdown / Goal / Replay / MatchOver)
+    if (match.phase == MatchPhase::KickoffCountdown || match.phase == MatchPhase::OvertimeCountdown) {
+        const int sec = std::clamp(static_cast<int>(std::ceil(match.phase_timer)), 1, 3);
+        std::snprintf(buf, sizeof(buf), "%d", sec);
+        DrawTextCentered2D(w * 0.5f, h * 0.36f, 6.0f, buf, 255, 230, 80);
+    } else if (match.phase == MatchPhase::GoalScored) {
+        const bool blue = (match.last_scoring_team == static_cast<uint8_t>(Team::Blue));
+        DrawFlatQuad2D(w * 0.5f - 170.0f, h * 0.30f, 340.0f, 44.0f, 8, 14, 24, 220);
+        DrawTextCentered2D(w * 0.5f, h * 0.30f + 10.0f, 3.2f,
+                           blue ? "BLUE SCORED!" : "ORANGE SCORED!",
+                           blue ? 70 : 255, blue ? 185 : 145, blue ? 255 : 40);
+    } else if (match.phase == MatchPhase::ReplayPlayback) {
+        DrawFlatQuad2D(w * 0.5f - 120.0f, h - 54.0f, 240.0f, 30.0f, 10, 16, 28, 210);
+        DrawTextCentered2D(w * 0.5f, h - 46.0f, 2.0f, "REPLAY  A: SKIP", 255, 95, 95);
+    } else if (match.phase == MatchPhase::MatchOver) {
+        const bool blue_won = (match.blue_score >= match.orange_score);
+        DrawFlatQuad2D(w * 0.5f - 180.0f, h * 0.32f, 360.0f, 64.0f, 8, 14, 24, 230);
+        DrawTextCentered2D(w * 0.5f, h * 0.32f + 10.0f, 3.2f,
+                           blue_won ? "BLUE WINS!" : "ORANGE WINS!",
+                           blue_won ? 70 : 255, blue_won ? 185 : 145, blue_won ? 255 : 40);
+        DrawTextCentered2D(w * 0.5f, h * 0.32f + 42.0f, 1.8f, "START/PLUS: REMATCH", 230, 240, 255);
+    }
+
+    // 4. Local Car Boost Bar + Ball Cam Badge
+    if (match.phase != MatchPhase::ReplayPlayback && human_car_id < snap.num_cars) {
+        const CarState& car = snap.cars[human_car_id];
+        const f32 bw = 164.0f;
+        const f32 bh = 20.0f;
+        const f32 bx = w - bw - 24.0f;
+        const f32 by = h - bh - 22.0f;
+        DrawFlatQuad2D(bx - 4.0f, by - 22.0f, bw + 8.0f, bh + 26.0f, 10, 18, 32, 210);
+        const f32 frac = std::clamp(car.boost / cfg::CAR_BOOST_MAX, 0.0f, 1.0f);
+        DrawFlatQuad2D(bx, by, bw * frac, bh, 255, car.is_supersonic ? 215 : 148, car.is_supersonic ? 75 : 36, 245);
+        std::snprintf(buf, sizeof(buf), "BOOST %d", static_cast<int>(std::round(car.boost)));
+        DrawText2D(bx + 2.0f, by - 17.0f, 1.8f, buf, 255, 225, 130);
+
+        const f32 cx = 24.0f;
+        const f32 cy = h - 44.0f;
+        DrawFlatQuad2D(cx, cy, 114.0f, 22.0f, 10, 18, 32, 215);
+        DrawTextCentered2D(cx + 57.0f, cy + 5.0f, 1.7f,
+                           ball_cam ? "BALL CAM" : "CAR CAM",
+                           ball_cam ? 65 : 210, ball_cam ? 220 : 215, 255);
     }
 
     // Restore 3D vertex descriptor
@@ -308,8 +456,11 @@ void GxRenderer::DrawHud(const CarState& car, bool ball_cam) noexcept {
 }
 
 void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
+                             const MatchState& match,
                              const Camera& cam,
                              const std::array<BoostPadState, cfg::NUM_BOOST_PADS>& pads,
+                             uint8_t human_car_id,
+                             const char* mode_label,
                              float time_sec) noexcept {
     if (!rmode_) {
         return;
@@ -318,7 +469,6 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
     const float dt = (last_time_ > 0.0f) ? std::clamp(time_sec - last_time_, 0.0f, 0.05f) : (1.0f / 60.0f);
     last_time_ = time_sec;
 
-    // Respect Wii system 16:9 vs 4:3 setting and convert horizontal FOV (110 deg) to vertical FOV!
     const f32 aspect = (CONF_GetAspectRatio() == CONF_ASPECT_16_9) ? (16.0f / 9.0f) : (4.0f / 3.0f);
     const f32 fov_x_rad = cam.EffectiveFovDegrees() * (kPi / 180.0f);
     const f32 fov_y_deg = (2.0f * std::atan(std::tan(fov_x_rad * 0.5f) / aspect)) * (180.0f / kPi);
@@ -358,11 +508,11 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
     Mtx normal_id{};
     ComputeNormalMtx(view, normal_id);
 
-    // 1. Arena Floor (flat plane, draw double-sided)
+    // 1. Arena Floor
     GX_SetCullMode(GX_CULL_NONE);
     DrawMesh(arena_floor_dl_, view, normal_id);
 
-    // 2. Opaque 3D objects (CCW front -> GX_CULL_FRONT in Wii GX!)
+    // 2. Opaque 3D Objects (CCW front -> GX_CULL_FRONT in Wii GX)
     GX_SetCullMode(GX_CULL_FRONT);
 
     // 2a. Boost Pads
@@ -376,8 +526,11 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         DrawMesh(pad.is_active ? pad_active_dl_ : pad_cooldown_dl_, mv, nm);
     }
 
-    // 2b. Ball
-    {
+    // 2b. Ball (hidden if exploded during GoalScored / post-explosion replay)
+    const bool hide_ball =
+        (match.phase == MatchPhase::GoalScored) ||
+        (match.phase == MatchPhase::ReplayPlayback && snap.ball.is_exploded);
+    if (!hide_ball) {
         const Mat4 bm4 = Mat4::FromTransform(snap.ball.pos, snap.ball.orient);
         Mtx bmodel{}, bmv{}, bnm{};
         Mat4ToGxMtx(bm4, bmodel);
@@ -386,24 +539,24 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         DrawMesh(ball_dl_, bmv, bnm);
     }
 
-    // 2c. Cars + 4 Wheels
+    // 2c. Cars (Blue vs Orange) + 4 Wheels
     for (uint8_t i = 0; i < snap.num_cars && i < cfg::MAX_CARS; ++i) {
         const CarState& car = snap.cars[i];
         if (car.is_demolished) {
             continue;
         }
 
-        // Chassis
+        const GxDisplayListMesh& body_dl =
+            (car.team == Team::Blue) ? car_blue_dl_ : car_orange_dl_;
         {
             const Mat4 cm4 = Mat4::FromTransform(car.pos, car.orient);
             Mtx cmodel{}, cmv{}, cnm{};
             Mat4ToGxMtx(cm4, cmodel);
             guMtxConcat(view, cmodel, cmv);
             ComputeNormalMtx(cmv, cnm);
-            DrawMesh(car_body_dl_, cmv, cnm);
+            DrawMesh(body_dl, cmv, cnm);
         }
 
-        // 4 Wheels
         const Mat3 basis = car.orient.ToMat3();
         const float fwd_speed = car.vel.Dot(basis.Forward());
         wheel_spin_[i] += (fwd_speed / 15.5f) * dt;
@@ -429,13 +582,12 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         }
     }
 
-    // 3. Translucent Overlays (Shadows, Ball Ring, Frosted Glass Arena Walls)
+    // 3. Translucent Overlays (Shadows, Ball Ring, Frosted Glass Walls)
     GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
     GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
 
-    // 3a. Floor indicators & Car Shadows (flat, unculled)
     GX_SetCullMode(GX_CULL_NONE);
-    {
+    if (!hide_ball) {
         const float h_frac = std::clamp(snap.ball.pos.z / 1600.0f, 0.0f, 1.0f);
         const float ring_s = cfg::BALL_RADIUS * (1.05f + 0.25f * h_frac);
         const Mat4 rm4 = Mat4::FromTranslationScale({snap.ball.pos.x, snap.ball.pos.y, 4.0f}, {ring_s, ring_s, 1.0f});
@@ -464,17 +616,13 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         DrawMesh(shadow_disc_dl_, smv, snm);
     }
 
-    // 3b. Arena Walls (inward-facing CCW -> GX_CULL_FRONT so outer side never blocks camera!)
     GX_SetCullMode(GX_CULL_FRONT);
     DrawMesh(arena_walls_dl_, view, normal_id);
 
-    // 4. 2D Orthographic GX HUD
-    if (snap.num_cars > 0) {
-        DrawHud(snap.cars[0], cam.IsBallCam());
-    }
+    // 4. 2D Orthographic GX HUD (Scoreboard, Clock, Phase Banners, Boost)
+    DrawHud(snap, match, human_car_id, cam.IsBallCam(), mode_label);
 
-    // CRITICAL GX RULE: Z-write and Color-write MUST be enabled before GX_CopyDisp(..., GX_TRUE),
-    // otherwise the EFB depth buffer is NOT cleared for the next frame!
+    // Re-enable Z-write & color-write before EFB clear copy!
     GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
     GX_SetColorUpdate(GX_TRUE);
     GX_SetAlphaUpdate(GX_TRUE);

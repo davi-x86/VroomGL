@@ -18,6 +18,7 @@ namespace {
     return std::isfinite(v) ? v : 0.0f;
 }
 
+#if !defined(GEKKO) && !defined(VROOM_NO_NEURAL)
 [[nodiscard]] nn::NNPolicy& SharedNeuralPolicyStorage() noexcept {
     static nn::NNPolicy s_policy;
     return s_policy;
@@ -37,6 +38,7 @@ namespace {
     static bool s_pro_attempted = false;
     return s_pro_attempted;
 }
+#endif
 
 [[nodiscard]] inline float ClampUnit(float v) noexcept {
     if (!std::isfinite(v)) return 0.0f;
@@ -138,6 +140,15 @@ void BotController::Reset() {
     nn_cached_input_ = CarInput{};
 }
 
+#if defined(GEKKO) || defined(VROOM_NO_NEURAL)
+bool BotController::LoadNeuralPolicy(const char*) noexcept { return false; }
+bool BotController::LoadNeuralProPolicy(const char*) noexcept { return false; }
+bool BotController::EnsureNeuralPolicyLoaded() noexcept { return false; }
+bool BotController::EnsureNeuralProPolicyLoaded() noexcept { return false; }
+void BotController::ClearNeuralPolicy() noexcept {}
+bool BotController::IsNeuralPolicyLoaded() noexcept { return false; }
+bool BotController::IsNeuralProPolicyLoaded() noexcept { return false; }
+#else
 bool BotController::LoadNeuralPolicy(const char* path) noexcept {
     NeuralLoadAttemptedFlag() = true;
     nn::NNPolicy& policy = SharedNeuralPolicyStorage();
@@ -214,6 +225,7 @@ bool BotController::IsNeuralPolicyLoaded() noexcept {
 bool BotController::IsNeuralProPolicyLoaded() noexcept {
     return SharedNeuralProPolicyStorage().IsLoaded();
 }
+#endif
 
 void BotController::BuildNeuralObservation(
     uint8_t car_index,
@@ -292,6 +304,7 @@ CarInput BotController::ComputeInput(
 
     // Zero-allocation neural policy evaluation (Neural SSL = V6, Neural Pro = V5; falls back to SSL if unloaded)
     if (difficulty == BotDifficulty::Neural || difficulty == BotDifficulty::NeuralPro) {
+#if !defined(GEKKO) && !defined(VROOM_NO_NEURAL)
         const nn::NNPolicy& policy = (difficulty == BotDifficulty::NeuralPro && SharedNeuralProPolicyStorage().IsLoaded())
                                          ? SharedNeuralProPolicyStorage()
                                          : SharedNeuralPolicyStorage();
@@ -398,6 +411,7 @@ CarInput BotController::ComputeInput(
                 return out;
             }
         }
+#endif
         ResetNnForesightState();
         difficulty = BotDifficulty::SSL;
     } else {

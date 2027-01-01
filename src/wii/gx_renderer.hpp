@@ -26,8 +26,11 @@ public:
     void Shutdown() noexcept;
 
     void RenderFrame(const PhysicsSnapshot& snap,
+                     const MatchState& match,
                      const Camera& cam,
                      const std::array<BoostPadState, cfg::NUM_BOOST_PADS>& pads,
+                     uint8_t human_car_id,
+                     const char* mode_label,
                      float time_sec) noexcept;
 
     [[nodiscard]] int ScreenWidth() const noexcept { return rmode_ ? rmode_->fbWidth : 640; }
@@ -40,7 +43,10 @@ private:
     void SetupLighting(const Mtx view_mtx) noexcept;
     void DrawMesh(const GxDisplayListMesh& dl, const Mtx model_view, const Mtx normal_mtx) noexcept;
     void DrawFlatQuad2D(float x, float y, float w, float h, u8 r, u8 g, u8 b, u8 a) noexcept;
-    void DrawHud(const CarState& car, bool ball_cam) noexcept;
+    void DrawText2D(float x, float y, float scale, const char* text, u8 r, u8 g, u8 b, u8 a = 255) noexcept;
+    void DrawTextCentered2D(float cx, float y, float scale, const char* text, u8 r, u8 g, u8 b, u8 a = 255) noexcept;
+    void DrawHud(const PhysicsSnapshot& snap, const MatchState& match,
+                 uint8_t human_car_id, bool ball_cam, const char* mode_label) noexcept;
 
     GXRModeObj* rmode_ = nullptr;
     void* xfb_[2] = {nullptr, nullptr};
@@ -49,7 +55,8 @@ private:
 
     GxDisplayListMesh arena_floor_dl_{};
     GxDisplayListMesh arena_walls_dl_{};
-    GxDisplayListMesh car_body_dl_{};
+    GxDisplayListMesh car_blue_dl_{};
+    GxDisplayListMesh car_orange_dl_{};
     GxDisplayListMesh wheel_dl_{};
     GxDisplayListMesh ball_dl_{};
     GxDisplayListMesh pad_active_dl_{};

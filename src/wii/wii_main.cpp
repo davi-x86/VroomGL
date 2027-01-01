@@ -1,7 +1,6 @@
 #include "core/constants.hpp"
 #include "core/types.hpp"
-#include "game/kickoffs.hpp"
-#include "physics/physics_world.hpp"
+#include "game/match_manager.hpp"
 #include "render/camera.hpp"
 #include "wii/gx_renderer.hpp"
 
@@ -10,35 +9,39 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <memory>
 
 namespace {
 
 float NormalizeStick(s8 val, float deadzone = 0.14f) noexcept {
     const float f = std::clamp(static_cast<float>(val) / 100.0f, -1.0f, 1.0f);
-    if (std::fabs(f) < deadzone) {
-        return 0.0f;
-    }
-    return f;
+    return (std::fabs(f) < deadzone) ? 0.0f : f;
 }
 
 float NormalizeClassicStick(u16 val, u16 center, u16 max_val, float deadzone = 0.14f) noexcept {
     const float span = static_cast<float>(std::max<int>(1, static_cast<int>(max_val) - static_cast<int>(center)));
     const float f = std::clamp((static_cast<float>(val) - static_cast<float>(center)) / span, -1.0f, 1.0f);
-    if (std::fabs(f) < deadzone) {
-        return 0.0f;
-    }
-    return f;
+    return (std::fabs(f) < deadzone) ? 0.0f : f;
 }
 
-rl::CarInput SampleWiiInput(bool& out_ball_cam_edge, bool& out_reset_edge, bool& out_exit) noexcept {
+struct WiiButtons {
+    bool ball_cam = false;
+    bool start_reset = false;
+    bool skip_replay = false;
+    bool mode_next = false;
+    bool mode_prev = false;
+    bool diff_up = false;
+    bool diff_down = false;
+    bool exit_app = false;
+};
+
+rl::CarInput SampleWiiInput(WiiButtons& btn) noexcept {
     WPAD_ScanPads();
     PAD_ScanPads();
 
     rl::CarInput in{};
-    out_ball_cam_edge = false;
-    out_reset_edge = false;
-    out_exit = false;
+    btn = WiiButtons{};
 
     // 1. GameCube Controller (Port 0)
     const u32 pad_held = PAD_ButtonsHeld(0);
@@ -54,8 +57,13 @@ rl::CarInput SampleWiiInput(bool& out_ball_cam_edge, bool& out_reset_edge, bool&
         if (pad_held & PAD_BUTTON_A) in.jump = true;
         if (pad_held & PAD_BUTTON_B) in.boost = true;
         if (pad_held & PAD_BUTTON_X) in.handbrake = true;
-        if (pad_down & PAD_BUTTON_Y) out_ball_cam_edge = true;
-        if (pad_down & PAD_BUTTON_START) out_reset_edge = true;
+        if (pad_down & PAD_BUTTON_A) btn.skip_replay = true;
+        if (pad_down & PAD_BUTTON_Y) btn.ball_cam = true;
+        if (pad_down & PAD_BUTTON_START) btn.start_reset = true;
+        if (pad_down & PAD_BUTTON_RIGHT) btn.mode_next = true;
+        if (pad_down & PAD_BUTTON_LEFT)  btn.mode_prev = true;
+        if (pad_down & PAD_BUTTON_UP)    btn.diff_up = true;
+        if (pad_down & PAD_BUTTON_DOWN)  btn.diff_down = true;
         if (pad_held & PAD_TRIGGER_Z) {
             in.roll = -sx;
             in.yaw = 0.0f;
@@ -66,7 +74,7 @@ rl::CarInput SampleWiiInput(bool& out_ball_cam_edge, bool& out_reset_edge, bool&
     const u32 w_held = WPAD_ButtonsHeld(0);
     const u32 w_down = WPAD_ButtonsDown(0);
     if (w_down & WPAD_BUTTON_HOME) {
-        out_exit = true;
+        btn.exit_app = true;
     }
 
     expansion_t exp{};
@@ -86,8 +94,13 @@ rl::CarInput SampleWiiInput(bool& out_ball_cam_edge, bool& out_reset_edge, bool&
         if (w_held & WPAD_CLASSIC_BUTTON_A) in.jump = true;
         if (w_held & WPAD_CLASSIC_BUTTON_B) in.boost = true;
         if (w_held & WPAD_CLASSIC_BUTTON_X) in.handbrake = true;
-        if (w_down & WPAD_CLASSIC_BUTTON_Y) out_ball_cam_edge = true;
-        if (w_down & WPAD_CLASSIC_BUTTON_PLUS) out_reset_edge = true;
+        if (w_down & WPAD_CLASSIC_BUTTON_A) btn.skip_replay = true;
+        if (w_down & WPAD_CLASSIC_BUTTON_Y) btn.ball_cam = true;
+        if (w_down & WPAD_CLASSIC_BUTTON_PLUS) btn.start_reset = true;
+        if (w_down & WPAD_CLASSIC_BUTTON_RIGHT) btn.mode_next = true;
+        if (w_down & WPAD_CLASSIC_BUTTON_LEFT)  btn.mode_prev = true;
+        if (w_down & WPAD_CLASSIC_BUTTON_UP)    btn.diff_up = true;
+        if (w_down & WPAD_CLASSIC_BUTTON_DOWN)  btn.diff_down = true;
         if (w_held & WPAD_CLASSIC_BUTTON_ZL) {
             in.roll = -in.steer;
             in.yaw = 0.0f;
@@ -102,22 +115,41 @@ rl::CarInput SampleWiiInput(bool& out_ball_cam_edge, bool& out_reset_edge, bool&
         if (w_held & WPAD_BUTTON_A) in.jump = true;
         if (w_held & WPAD_BUTTON_B) in.handbrake = true;
         if (w_held & WPAD_NUNCHUK_BUTTON_Z) in.boost = true;
-        if (w_down & WPAD_NUNCHUK_BUTTON_C) out_ball_cam_edge = true;
-        if (w_down & WPAD_BUTTON_PLUS) out_reset_edge = true;
+        if (w_down & WPAD_BUTTON_A) btn.skip_replay = true;
+        if (w_down & WPAD_NUNCHUK_BUTTON_C) btn.ball_cam = true;
+        if (w_down & WPAD_BUTTON_PLUS) btn.start_reset = true;
+        if (w_down & WPAD_BUTTON_RIGHT) btn.mode_next = true;
+        if (w_down & WPAD_BUTTON_LEFT)  btn.mode_prev = true;
+        if (w_down & WPAD_BUTTON_UP)    btn.diff_up = true;
+        if (w_down & WPAD_BUTTON_DOWN)  btn.diff_down = true;
     } else {
-        // Sideways Wiimote fallback
         if (w_held & WPAD_BUTTON_UP)    in.steer = -1.0f;
         if (w_held & WPAD_BUTTON_DOWN)  in.steer = 1.0f;
         if (w_held & WPAD_BUTTON_2)     in.throttle = 1.0f;
         if (w_held & WPAD_BUTTON_1)     in.throttle = -1.0f;
         if (w_held & WPAD_BUTTON_A)     in.jump = true;
         if (w_held & WPAD_BUTTON_B)     in.boost = true;
-        if (w_down & WPAD_BUTTON_MINUS) out_ball_cam_edge = true;
-        if (w_down & WPAD_BUTTON_PLUS)  out_reset_edge = true;
+        if (w_down & WPAD_BUTTON_2)     btn.skip_replay = true;
+        if (w_down & WPAD_BUTTON_MINUS) btn.ball_cam = true;
+        if (w_down & WPAD_BUTTON_PLUS)  btn.start_reset = true;
     }
 
     in.throttle = std::clamp(in.throttle, -1.0f, 1.0f);
     return in;
+}
+
+const char* ShortDiffName(rl::BotDifficulty d) noexcept {
+    switch (d) {
+    case rl::BotDifficulty::Bronze:        return "BRONZE";
+    case rl::BotDifficulty::Silver:        return "SILVER";
+    case rl::BotDifficulty::Gold:          return "GOLD";
+    case rl::BotDifficulty::Platinum:      return "PLAT";
+    case rl::BotDifficulty::Diamond:       return "DIAMOND";
+    case rl::BotDifficulty::Champion:      return "CHAMP";
+    case rl::BotDifficulty::GrandChampion: return "GC";
+    case rl::BotDifficulty::SSL:           return "SSL";
+    default:                               return "GOLD";
+    }
 }
 
 } // namespace
@@ -131,64 +163,115 @@ int main() {
         return 1;
     }
 
-    // Allocate PhysicsWorld on the heap (ReplayRingBuffer is too large for Wii stack)
-    rl::MatchConfig cfg{};
-    cfg.mode = rl::GameMode::FreePlay;
-    cfg.team_size = 1;
-    auto world = std::make_unique<rl::PhysicsWorld>(cfg);
-    rl::SetupKickoff(*world, 1, 0);
-    world->SetReplayRecordingEnabled(false);
+    // Allocate MatchManager on heap (never Wii stack!) — telemetry completely disabled via -DVROOM_NO_TELEMETRY
+    auto match_mgr = std::make_unique<rl::MatchManager>();
+
+    // Mode slots: 0 = 1v1 Soccar, 1 = 2v2 Soccar, 2 = 3v3 Soccar, 3 = Free Play
+    int mode_slot = 0;
+    int diff_idx = static_cast<int>(rl::BotDifficulty::Gold); // 0..7 (Bronze..SSL)
+    uint32_t seed_counter = 1337u;
+    char mode_label[48]{};
 
     rl::Camera cam;
     cam.SetBallCam(true);
-    {
-        const auto& s = world->CurrentSnapshot();
-        if (s.num_cars > 0) {
-            cam.Reset(s.cars[0].pos, s.cars[0].orient, s.ball.pos);
+
+    auto start_selected_match = [&]() {
+        rl::MatchConfig cfg{};
+        cfg.random_seed = seed_counter++;
+        cfg.human_team = rl::Team::Blue;
+        cfg.num_local_players = 1;
+        cfg.bot_difficulty = static_cast<rl::BotDifficulty>(diff_idx);
+        if (mode_slot == 3) {
+            cfg.mode = rl::GameMode::FreePlay;
+            cfg.team_size = 1;
+            cfg.freeplay.boost_mode = rl::TrainingBoostMode::Unlimited;
+            std::snprintf(mode_label, sizeof(mode_label), "FREE PLAY");
+        } else {
+            cfg.mode = rl::GameMode::Soccar;
+            cfg.team_size = static_cast<uint8_t>(mode_slot + 1);
+            cfg.match_duration_sec = rl::cfg::SOCCAR_MATCH_SECONDS;
+            std::snprintf(mode_label, sizeof(mode_label), "%dV%d %s",
+                          mode_slot + 1, mode_slot + 1, ShortDiffName(cfg.bot_difficulty));
         }
-    }
+        match_mgr->SetHumanControlled(true);
+        match_mgr->StartMatch(cfg);
+
+        const rl::PhysicsSnapshot snap = match_mgr->GetRenderSnapshot(1.0f);
+        const uint8_t hid = match_mgr->HumanCarId(0);
+        if (hid < snap.num_cars) {
+            cam.Reset(snap.cars[hid].pos, snap.cars[hid].orient, snap.ball.pos);
+        }
+    };
+
+    start_selected_match();
 
     float time_sec = 0.0f;
     constexpr float kFrameDt = 1.0f / 60.0f;
+    rl::MatchPhase prev_phase = match_mgr->State().phase;
 
     while (true) {
-        bool ball_cam_edge = false;
-        bool reset_edge = false;
-        bool exit_req = false;
-        const rl::CarInput cin = SampleWiiInput(ball_cam_edge, reset_edge, exit_req);
-        if (exit_req) {
+        WiiButtons btn{};
+        const rl::CarInput cin = SampleWiiInput(btn);
+        if (btn.exit_app) {
             break;
         }
-        if (ball_cam_edge) {
+        if (btn.ball_cam) {
             cam.ToggleBallCam();
         }
-        if (reset_edge) {
-            rl::SetupKickoff(*world, 1, 0);
-            const auto& s = world->CurrentSnapshot();
-            if (s.num_cars > 0) {
-                cam.Reset(s.cars[0].pos, s.cars[0].orient, s.ball.pos);
+        if (btn.mode_next) {
+            mode_slot = (mode_slot + 1) % 4;
+            start_selected_match();
+        } else if (btn.mode_prev) {
+            mode_slot = (mode_slot + 3) % 4;
+            start_selected_match();
+        } else if (btn.diff_up) {
+            diff_idx = (diff_idx + 1) % 8;
+            start_selected_match();
+        } else if (btn.diff_down) {
+            diff_idx = (diff_idx + 7) % 8;
+            start_selected_match();
+        } else if (btn.start_reset) {
+            if (mode_slot == 3) {
+                match_mgr->ExecuteFreePlayCommand(rl::FreePlayCommand::ResetBall);
+            } else if (match_mgr->State().phase == rl::MatchPhase::ReplayPlayback) {
+                match_mgr->CastReplaySkipVote(0);
+            } else {
+                start_selected_match();
             }
+        } else if (btn.skip_replay && match_mgr->State().phase == rl::MatchPhase::ReplayPlayback) {
+            match_mgr->CastReplaySkipVote(0);
         }
 
-        // 2 physics ticks at 120 Hz per 60 Hz Wii VSync frame
+        // 2 ticks at 120 Hz per 60 Hz Wii VSync frame
         for (int step = 0; step < 2; ++step) {
-            if (world->NumCars() > 0) {
-                world->MutableCar(0).boost = rl::cfg::CAR_BOOST_MAX; // Unlimited Free Play boost
-                world->SetCarInput(0, cin);
-            }
-            world->Step(rl::cfg::DT);
-            if (world->LastStepEvents().goal_scored) {
-                rl::SetupKickoff(*world, 1, 0);
-            }
+            match_mgr->Step(cin);
         }
 
-        const rl::PhysicsSnapshot& snap = world->CurrentSnapshot();
-        if (snap.num_cars > 0) {
-            cam.Update(kFrameDt, snap.cars[0], snap.ball.pos);
+        const rl::MatchState& ms = match_mgr->State();
+        const rl::PhysicsSnapshot snap = match_mgr->GetRenderSnapshot(1.0f);
+        const uint8_t hid = match_mgr->HumanCarId(0);
+        const bool phase_changed = (ms.phase != prev_phase);
+        prev_phase = ms.phase;
+
+        if (ms.phase == rl::MatchPhase::ReplayPlayback) {
+            const rl::Team scoring_team = static_cast<rl::Team>(ms.last_scoring_team);
+            const float dur = std::max(0.1f, ms.replay_duration_sec);
+            const float progress = std::clamp(1.0f - (ms.phase_timer / dur), 0.0f, 1.0f);
+            if (phase_changed) {
+                cam.ResetReplay(snap, ms.last_scorer_car_id, scoring_team);
+            }
+            cam.UpdateReplay(kFrameDt, snap, ms.last_scorer_car_id, scoring_team, progress);
+        } else if (hid < snap.num_cars) {
+            if (phase_changed &&
+                (ms.phase == rl::MatchPhase::KickoffCountdown ||
+                 ms.phase == rl::MatchPhase::OvertimeCountdown)) {
+                cam.Reset(snap.cars[hid].pos, snap.cars[hid].orient, snap.ball.pos);
+            }
+            cam.Update(kFrameDt, snap.cars[hid], snap.ball.pos);
         }
 
         time_sec += kFrameDt;
-        renderer.RenderFrame(snap, cam, world->GetBoostPads(), time_sec);
+        renderer.RenderFrame(snap, ms, cam, match_mgr->World().GetBoostPads(), hid, mode_label, time_sec);
     }
 
     renderer.Shutdown();
