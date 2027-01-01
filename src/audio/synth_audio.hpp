@@ -48,7 +48,11 @@ enum class SfxId : uint8_t {
 
 class SynthAudio {
 public:
+#if defined(GEKKO)
+    static constexpr int SAMPLE_RATE = 22050;
+#else
     static constexpr int SAMPLE_RATE = 44100;
+#endif
     static constexpr int CHANNELS = 2;
     static constexpr size_t NUM_SFX = static_cast<size_t>(SfxId::Count);
     static constexpr size_t MAX_VOICES = 16;

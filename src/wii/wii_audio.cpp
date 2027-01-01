@@ -40,7 +40,7 @@ bool WiiAudio::Initialize(float master_volume) noexcept {
 
     LWP_InitQueue(&audio_queue_);
     if (LWP_CreateThread(&audio_thread_, &WiiAudio::AudioThreadEntry, this,
-                         thread_stack_, kThreadStackSize, 80) != 0) {
+                         thread_stack_, kThreadStackSize, 48) != 0) {
         Shutdown();
         return false;
     }

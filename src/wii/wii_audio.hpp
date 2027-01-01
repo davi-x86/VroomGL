@@ -13,7 +13,7 @@ namespace rl::wii {
 
 class WiiAudio {
 public:
-    static constexpr int kChunkFrames = 1024; // ~23.2 ms @ 44.1 kHz
+    static constexpr int kChunkFrames = 512;  // ~23.2 ms @ 22.05 kHz (2x lighter CPU on Wii)
     static constexpr u32 kNumBuffers = 3;     // Triple-buffered DMA ring
     static constexpr u32 kChunkBytes = static_cast<u32>(kChunkFrames * 2 * sizeof(int16_t));
     static constexpr u32 kThreadStackSize = 32u * 1024u;

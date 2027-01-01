@@ -604,8 +604,13 @@ MeshData GenerateArenaWalls() {
     //   - Bottom curved ramp (r_bot = 256 uu, 5 smooth arc bands) — VISIBLY CURVED!
     //   - Mid lower ivory/team wall + tall Futura Garden greenhouse glass wall
     //   - Top curved wall-to-ceiling transition (r_top = 512 uu, 5 smooth arc bands)
+#if defined(GEKKO)
+    constexpr int kBotSegs = 3;
+    constexpr int kTopSegs = 3;
+#else
     constexpr int kBotSegs = 5;
     constexpr int kTopSegs = 5;
+#endif
 
     const size_t Np = perim.size();
     for (size_t i = 0; i < Np; ++i) {

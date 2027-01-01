@@ -1,5 +1,7 @@
 #include "wii/gx_renderer.hpp"
 
+#include <ogc/lwp_watchdog.h>
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -182,12 +184,12 @@ bool GxRenderer::Initialize() noexcept {
     ok = ok && CompileDisplayList(mesh_gen::GenerateArenaWalls(), arena_walls_dl_, {0.82f, 0.90f, 0.98f}, 255);
     ok = ok && CompileDisplayList(octane, car_blue_dl_, {0.14f, 0.56f, 1.0f}, 255);
     ok = ok && CompileDisplayList(octane, car_orange_dl_, {1.0f, 0.44f, 0.10f}, 255);
-    ok = ok && CompileDisplayList(mesh_gen::GenerateWheel(15.5f, 12.0f, 12), wheel_dl_, {1.0f, 1.0f, 1.0f}, 255);
+    ok = ok && CompileDisplayList(mesh_gen::GenerateWheel(15.5f, 12.0f, 8), wheel_dl_, {1.0f, 1.0f, 1.0f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateBall(cfg::BALL_RADIUS, 2), ball_dl_, {1.0f, 1.0f, 1.0f}, 255);
-    ok = ok && CompileDisplayList(mesh_gen::GenerateBoostPadBase(14), pad_active_dl_, {1.0f, 0.78f, 0.18f}, 255);
-    ok = ok && CompileDisplayList(mesh_gen::GenerateBoostPadBase(14), pad_cooldown_dl_, {0.22f, 0.25f, 0.30f}, 255);
-    ok = ok && CompileDisplayList(mesh_gen::GenerateFlatRing(0.0f, 1.0f, 18), shadow_disc_dl_, {0.03f, 0.05f, 0.08f}, 140);
-    ok = ok && CompileDisplayList(mesh_gen::GenerateFlatRing(0.84f, 1.0f, 24), ball_ring_dl_, {0.42f, 0.92f, 1.0f}, 220);
+    ok = ok && CompileDisplayList(mesh_gen::GenerateBoostPadBase(8), pad_active_dl_, {1.0f, 0.78f, 0.18f}, 255);
+    ok = ok && CompileDisplayList(mesh_gen::GenerateBoostPadBase(8), pad_cooldown_dl_, {0.22f, 0.25f, 0.30f}, 255);
+    ok = ok && CompileDisplayList(mesh_gen::GenerateFlatRing(0.0f, 1.0f, 12), shadow_disc_dl_, {0.03f, 0.05f, 0.08f}, 140);
+    ok = ok && CompileDisplayList(mesh_gen::GenerateFlatRing(0.84f, 1.0f, 18), ball_ring_dl_, {0.42f, 0.92f, 1.0f}, 220);
 
     return ok;
 }
@@ -570,11 +572,29 @@ void GxRenderer::DrawHud(const PhysicsSnapshot& snap, const MatchState& match,
         }
     }
 
-    // 2. Top-left Mode & Controls Badge
+    // 2. Top-left Mode & Controls Badge + Top-right live FPS readout
     if (mode_label && mode_label[0] != '\0') {
         DrawFlatQuad2D(18.0f, 14.0f, 178.0f, 34.0f, 10, 16, 28, 195);
         DrawText2D(24.0f, 19.0f, 1.5f, mode_label, 120, 225, 255);
         DrawText2D(24.0f, 33.0f, 1.2f, "DPAD: MODE/BOT", 190, 205, 225);
+    }
+    {
+        static u64 prev_ticks = 0;
+        static float smooth_fps = 60.0f;
+        const u64 now_ticks = gettime();
+        if (prev_ticks != 0 && now_ticks > prev_ticks) {
+            const float frame_ms = static_cast<float>(ticks_to_microsecs(now_ticks - prev_ticks)) * 0.001f;
+            if (frame_ms > 0.5f && frame_ms < 500.0f) {
+                smooth_fps = smooth_fps * 0.88f + (1000.0f / frame_ms) * 0.12f;
+            }
+        }
+        prev_ticks = now_ticks;
+        std::snprintf(buf, sizeof(buf), "%d FPS", static_cast<int>(std::round(smooth_fps)));
+        DrawFlatQuad2D(w - 92.0f, 14.0f, 74.0f, 22.0f, 10, 16, 28, 195);
+        DrawTextCentered2D(w - 55.0f, 19.0f, 1.6f, buf,
+                           (smooth_fps >= 54.0f) ? 90 : 255,
+                           (smooth_fps >= 54.0f) ? 245 : 190,
+                           (smooth_fps >= 54.0f) ? 130 : 75);
     }
 
     // 3. Center Phase Banners (Countdown / Goal / Replay / MatchOver)
@@ -688,14 +708,24 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
     // 2a0. Arena Walls (opaque + culled from outside = zero alpha overdraw when looking up!)
     DrawMesh(arena_walls_dl_, view, view);
 
-    // 2a. Boost Pads (flat ground normal = view matrix)
+    // 2a. Boost Pads (frustum back-plane culled + single normal matrix upload!)
+    const Vec3 cam_pos = cam.Position();
+    const Vec3 cam_fwd = (cam.Target() - cam_pos).Normalized();
+    GX_LoadNrmMtxImm(view, GX_PNMTX0);
     for (const auto& pad : pads) {
+        if ((pad.pos - cam_pos).Dot(cam_fwd) < -120.0f) {
+            continue;
+        }
         const float r = pad.is_large ? 76.0f : 48.0f;
         const Mat4 m4 = Mat4::FromTranslationScale({pad.pos.x, pad.pos.y, 1.5f}, {r, r, 1.0f});
         Mtx model{}, mv{};
         Mat4ToGxMtx(m4, model);
         guMtxConcat(view, model, mv);
-        DrawMesh(pad.is_active ? pad_active_dl_ : pad_cooldown_dl_, mv, view);
+        const GxDisplayListMesh& dl = pad.is_active ? pad_active_dl_ : pad_cooldown_dl_;
+        if (dl.list_buf && dl.list_size > 0) {
+            GX_LoadPosMtxImm(mv, GX_PNMTX0);
+            GX_CallDispList(dl.list_buf, dl.list_size);
+        }
     }
 
     // 2b. Ball (orthonormal rigid transform -> mv is its own normal matrix!)
@@ -710,10 +740,14 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         DrawMesh(ball_dl_, bmv, bmv);
     }
 
-    // 2c. Cars (Blue vs Orange) + 4 Wheels (all orthonormal rigid transforms -> zero guMtxInvXpose!)
+    // 2c. Cars (Blue vs Orange) + Distance-LOD 4 Wheels (culled behind camera!)
     for (uint8_t i = 0; i < snap.num_cars && i < cfg::MAX_CARS; ++i) {
         const CarState& car = snap.cars[i];
         if (car.is_demolished) {
+            continue;
+        }
+        const Vec3 to_car = car.pos - cam_pos;
+        if (to_car.Dot(cam_fwd) < -180.0f) {
             continue;
         }
 
@@ -725,6 +759,11 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
             Mat4ToGxMtx(cm4, cmodel);
             guMtxConcat(view, cmodel, cmv);
             DrawMesh(body_dl, cmv, cmv);
+        }
+
+        // Distance LOD: skip 4 wheel draw calls for cars > 3600 uu away in 3v3
+        if (to_car.LengthSq() > 3600.0f * 3600.0f) {
+            continue;
         }
 
         const Mat3 basis = car.orient.ToMat3();
@@ -756,6 +795,7 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
     GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
 
     GX_SetCullMode(GX_CULL_NONE);
+    GX_LoadNrmMtxImm(view, GX_PNMTX0);
     if (!hide_ball) {
         const float h_frac = std::clamp(snap.ball.pos.z / 1600.0f, 0.0f, 1.0f);
         const float ring_s = cfg::BALL_RADIUS * (1.05f + 0.25f * h_frac);
@@ -763,11 +803,16 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         Mtx rmodel{}, rmv{};
         Mat4ToGxMtx(rm4, rmodel);
         guMtxConcat(view, rmodel, rmv);
-        DrawMesh(ball_ring_dl_, rmv, view);
+        GX_LoadPosMtxImm(rmv, GX_PNMTX0);
+        GX_CallDispList(ball_ring_dl_.list_buf, ball_ring_dl_.list_size);
     }
     for (uint8_t i = 0; i < snap.num_cars && i < cfg::MAX_CARS; ++i) {
         const CarState& car = snap.cars[i];
         if (car.is_demolished) {
+            continue;
+        }
+        const Vec3 to_car = car.pos - cam_pos;
+        if (to_car.Dot(cam_fwd) < -180.0f || to_car.LengthSq() > 4200.0f * 4200.0f) {
             continue;
         }
         const float h_frac = std::clamp((car.pos.z - cfg::CAR_RESTING_Z) / 1100.0f, 0.0f, 1.0f);
@@ -780,7 +825,8 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         Mtx smodel{}, smv{};
         Mat4ToGxMtx(sm4, smodel);
         guMtxConcat(view, smodel, smv);
-        DrawMesh(shadow_disc_dl_, smv, view);
+        GX_LoadPosMtxImm(smv, GX_PNMTX0);
+        GX_CallDispList(shadow_disc_dl_.list_buf, shadow_disc_dl_.list_size);
     }
 
     // 3b. Additive 3D Billboard Particles (boost flames, ball sparks, goal/demo explosions)

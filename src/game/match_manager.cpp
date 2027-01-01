@@ -733,12 +733,13 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
     }
 
 #if defined(GEKKO)
-    // On Nintendo Wii (729 MHz PowerPC 750), refresh 1.0s ball prediction at 30 Hz
-    // (or immediately after any ball touch) instead of 360 steps @ 120 Hz.
-    if ((state_.tick_count & 3u) == 0u ||
+    // On Nintendo Wii (729 MHz PowerPC 750), scale prediction rate/horizon for 3v3 vs 1v1/2v2
+    const uint32_t pred_stride = (world_.NumCars() >= 5u) ? 6u : 4u;
+    const int32_t pred_steps = (world_.NumCars() >= 5u) ? 90 : 120;
+    if ((state_.tick_count % pred_stride) == 0u ||
         last_step_events_.num_ball_touches > 0u ||
         predictor_.GetPrediction().count == 0) {
-        predictor_.Update(world_, state_.heatseeker, 120);
+        predictor_.Update(world_, state_.heatseeker, pred_steps);
     }
 #else
     predictor_.Update(world_, state_.heatseeker);
@@ -759,8 +760,9 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
                 frame_inputs_[i] = human_inputs[static_cast<size_t>(pslot)];
             } else {
 #if defined(GEKKO)
-                // Staggered 30 Hz bot decisions on Wii (1-2 bots/tick in 3v3 -> 4x lower CPU, zero frame spikes)
-                if (((state_.tick_count + i) & 3u) == 0u || state_.tick_count <= 2u) {
+                // Staggered bot decisions on Wii (30 Hz in 1v1/2v2, 20 Hz = <=1 bot/tick in 3v3)
+                const uint32_t ai_stride = (num_cars >= 5u) ? 6u : 4u;
+                if (((state_.tick_count + i) % ai_stride) == 0u || state_.tick_count <= 2u) {
                     frame_inputs_[i] = bots_[i].ComputeInput(
                         i, world_, state_, pred, car_difficulties_[i]);
                 }
