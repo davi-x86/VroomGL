@@ -4,15 +4,19 @@
 
 #include <aesndlib.h>
 #include <gccore.h>
+#include <ogc/lwp.h>
 
-#include <array>
+#include <atomic>
 #include <cstdint>
 
 namespace rl::wii {
 
 class WiiAudio {
 public:
-    static constexpr int kChunkFrames = 512; // ~11.6 ms @ 44.1 kHz, 2048 bytes stereo s16 (32B aligned)
+    static constexpr int kChunkFrames = 1024; // ~23.2 ms @ 44.1 kHz
+    static constexpr u32 kNumBuffers = 3;     // Triple-buffered DMA ring
+    static constexpr u32 kChunkBytes = static_cast<u32>(kChunkFrames * 2 * sizeof(int16_t));
+    static constexpr u32 kThreadStackSize = 32u * 1024u;
 
     bool Initialize(float master_volume = 0.78f) noexcept;
     void Shutdown() noexcept;
@@ -21,13 +25,21 @@ public:
 
 private:
     static void VoiceCallback(AESNDPB* pb, u32 state, void* arg) noexcept;
-    void FillBuffer(int idx) noexcept;
+    static void* AudioThreadEntry(void* arg) noexcept;
+    void FillBuffer(u32 slot) noexcept;
 
     SynthAudio synth_{};
     AESNDPB* voice_ = nullptr;
-    alignas(32) std::array<float, kChunkFrames * 2> mix_buf_{};
-    alignas(32) std::array<std::array<int16_t, kChunkFrames * 2>, 2> pcm_buf_{};
-    int cur_buf_ = 0;
+    float* mix_buf_ = nullptr;
+    int16_t* pcm_buf_[kNumBuffers] = {nullptr, nullptr, nullptr};
+    void* thread_stack_ = nullptr;
+
+    lwp_t audio_thread_ = LWP_THREAD_NULL;
+    lwpq_t audio_queue_ = LWP_TQUEUE_NULL;
+
+    std::atomic<bool> running_{false};
+    std::atomic<u32> cons_seq_{0};
+    u32 prod_seq_ = 0;
     bool initialized_ = false;
 };
 
