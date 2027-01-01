@@ -85,12 +85,6 @@ inline void Mat4ToGxMtx(const Mat4& src, Mtx dst) noexcept {
     }
 }
 
-inline void ComputeNormalMtx(const Mtx mv, Mtx nm) noexcept {
-    if (!guMtxInvXpose(const_cast<f32(*)[4]>(mv), nm)) {
-        guMtxIdentity(nm);
-    }
-}
-
 inline u8 FloatToU8(float v) noexcept {
     return static_cast<u8>(std::clamp(v * 255.0f, 0.0f, 255.0f));
 }
@@ -684,44 +678,39 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
 
     SetupLighting(view);
 
-    Mtx normal_id{};
-    ComputeNormalMtx(view, normal_id);
-
-    // 1. Arena Floor
+    // 1. Arena Floor (rigid view matrix is already orthonormal -> no guMtxInvXpose needed!)
     GX_SetCullMode(GX_CULL_NONE);
-    DrawMesh(arena_floor_dl_, view, normal_id);
+    DrawMesh(arena_floor_dl_, view, view);
 
     // 2. Opaque 3D Objects (CCW front -> GX_CULL_FRONT in Wii GX)
     GX_SetCullMode(GX_CULL_FRONT);
 
     // 2a0. Arena Walls (opaque + culled from outside = zero alpha overdraw when looking up!)
-    DrawMesh(arena_walls_dl_, view, normal_id);
+    DrawMesh(arena_walls_dl_, view, view);
 
-    // 2a. Boost Pads
+    // 2a. Boost Pads (flat ground normal = view matrix)
     for (const auto& pad : pads) {
         const float r = pad.is_large ? 76.0f : 48.0f;
         const Mat4 m4 = Mat4::FromTranslationScale({pad.pos.x, pad.pos.y, 1.5f}, {r, r, 1.0f});
-        Mtx model{}, mv{}, nm{};
+        Mtx model{}, mv{};
         Mat4ToGxMtx(m4, model);
         guMtxConcat(view, model, mv);
-        ComputeNormalMtx(mv, nm);
-        DrawMesh(pad.is_active ? pad_active_dl_ : pad_cooldown_dl_, mv, nm);
+        DrawMesh(pad.is_active ? pad_active_dl_ : pad_cooldown_dl_, mv, view);
     }
 
-    // 2b. Ball (hidden if exploded during GoalScored / post-explosion replay)
+    // 2b. Ball (orthonormal rigid transform -> mv is its own normal matrix!)
     const bool hide_ball =
         (match.phase == MatchPhase::GoalScored) ||
         (match.phase == MatchPhase::ReplayPlayback && snap.ball.is_exploded);
     if (!hide_ball) {
         const Mat4 bm4 = Mat4::FromTransform(snap.ball.pos, snap.ball.orient);
-        Mtx bmodel{}, bmv{}, bnm{};
+        Mtx bmodel{}, bmv{};
         Mat4ToGxMtx(bm4, bmodel);
         guMtxConcat(view, bmodel, bmv);
-        ComputeNormalMtx(bmv, bnm);
-        DrawMesh(ball_dl_, bmv, bnm);
+        DrawMesh(ball_dl_, bmv, bmv);
     }
 
-    // 2c. Cars (Blue vs Orange) + 4 Wheels
+    // 2c. Cars (Blue vs Orange) + 4 Wheels (all orthonormal rigid transforms -> zero guMtxInvXpose!)
     for (uint8_t i = 0; i < snap.num_cars && i < cfg::MAX_CARS; ++i) {
         const CarState& car = snap.cars[i];
         if (car.is_demolished) {
@@ -732,11 +721,10 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
             (car.team == Team::Blue) ? car_blue_dl_ : car_orange_dl_;
         {
             const Mat4 cm4 = Mat4::FromTransform(car.pos, car.orient);
-            Mtx cmodel{}, cmv{}, cnm{};
+            Mtx cmodel{}, cmv{};
             Mat4ToGxMtx(cm4, cmodel);
             guMtxConcat(view, cmodel, cmv);
-            ComputeNormalMtx(cmv, cnm);
-            DrawMesh(body_dl, cmv, cnm);
+            DrawMesh(body_dl, cmv, cmv);
         }
 
         const Mat3 basis = car.orient.ToMat3();
@@ -756,15 +744,14 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
                                     : Quat::Identity();
             const Mat4 wm4 = Mat4::FromTransform(car.pos + car.orient.RotateVec(kWheelOffsets[w]),
                                                  car.orient * spin_q * flip_q);
-            Mtx wmodel{}, wmv{}, wnm{};
+            Mtx wmodel{}, wmv{};
             Mat4ToGxMtx(wm4, wmodel);
             guMtxConcat(view, wmodel, wmv);
-            ComputeNormalMtx(wmv, wnm);
-            DrawMesh(wheel_dl_, wmv, wnm);
+            DrawMesh(wheel_dl_, wmv, wmv);
         }
     }
 
-    // 3. Translucent Overlays (Shadows, Ball Ring, Frosted Glass Walls)
+    // 3. Translucent Overlays (Shadows, Ball Ring)
     GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
     GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
 
@@ -773,11 +760,10 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         const float h_frac = std::clamp(snap.ball.pos.z / 1600.0f, 0.0f, 1.0f);
         const float ring_s = cfg::BALL_RADIUS * (1.05f + 0.25f * h_frac);
         const Mat4 rm4 = Mat4::FromTranslationScale({snap.ball.pos.x, snap.ball.pos.y, 4.0f}, {ring_s, ring_s, 1.0f});
-        Mtx rmodel{}, rmv{}, rnm{};
+        Mtx rmodel{}, rmv{};
         Mat4ToGxMtx(rm4, rmodel);
         guMtxConcat(view, rmodel, rmv);
-        ComputeNormalMtx(rmv, rnm);
-        DrawMesh(ball_ring_dl_, rmv, rnm);
+        DrawMesh(ball_ring_dl_, rmv, view);
     }
     for (uint8_t i = 0; i < snap.num_cars && i < cfg::MAX_CARS; ++i) {
         const CarState& car = snap.cars[i];
@@ -791,11 +777,10 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         const Mat4 sm4 = Mat4::FromTransform({car.pos.x, car.pos.y, 3.0f},
                                              Quat::FromAxisAngle(Vec3::UnitZ(), yaw),
                                              {70.0f * sc, 48.0f * sc, 1.0f});
-        Mtx smodel{}, smv{}, snm{};
+        Mtx smodel{}, smv{};
         Mat4ToGxMtx(sm4, smodel);
         guMtxConcat(view, smodel, smv);
-        ComputeNormalMtx(smv, snm);
-        DrawMesh(shadow_disc_dl_, smv, snm);
+        DrawMesh(shadow_disc_dl_, smv, view);
     }
 
     // 3b. Additive 3D Billboard Particles (boost flames, ball sparks, goal/demo explosions)
