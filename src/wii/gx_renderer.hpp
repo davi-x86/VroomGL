@@ -33,6 +33,10 @@ public:
                      const char* mode_label,
                      float time_sec) noexcept;
 
+    void ClearParticles() noexcept;
+    void EmitStepEvents(const PhysicsSnapshot& snap, const StepEvents& ev) noexcept;
+    void EmitCarEffects(const PhysicsSnapshot& snap, float dt) noexcept;
+
     [[nodiscard]] int ScreenWidth() const noexcept { return rmode_ ? rmode_->fbWidth : 640; }
     [[nodiscard]] int ScreenHeight() const noexcept { return rmode_ ? rmode_->efbHeight : 480; }
 
@@ -64,8 +68,28 @@ private:
     GxDisplayListMesh shadow_disc_dl_{};
     GxDisplayListMesh ball_ring_dl_{};
 
+    struct GxParticle {
+        Vec3 pos{};
+        Vec3 vel{};
+        float size = 16.0f;
+        float life = 0.0f;
+        float max_life = 0.3f;
+        u8 r = 255;
+        u8 g = 180;
+        u8 b = 60;
+        bool active = false;
+    };
+
+    void SpawnParticle(const Vec3& pos, const Vec3& vel, float size, float life, u8 r, u8 g, u8 b) noexcept;
+    float NextRand01() noexcept;
+    void UpdateParticles(float dt) noexcept;
+    void RenderParticles(const Camera& cam, const Mtx view) noexcept;
+
     std::array<float, cfg::MAX_CARS> wheel_spin_{};
     float last_time_ = 0.0f;
+    std::array<GxParticle, 256> particles_{};
+    size_t particle_cursor_ = 0;
+    uint32_t particle_rng_ = 0x517CC1B7u;
 };
 
 } // namespace rl::wii

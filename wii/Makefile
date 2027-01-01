@@ -29,6 +29,8 @@ CPP_SRCS := \
 	../src/game/match_manager.cpp \
 	../src/render/camera.cpp \
 	../src/render/mesh_gen.cpp \
+	../src/audio/synth_audio.cpp \
+	../src/wii/wii_audio.cpp \
 	../src/wii/gx_renderer.cpp \
 	../src/wii/wii_main.cpp
 
@@ -38,7 +40,7 @@ INCLUDES := -I../src -I$(LIBOGC_INC)
 CXXFLAGS := $(MACHDEP) -O2 -Wall -Wextra -std=gnu++20 -DVROOM_NO_TELEMETRY -DVROOM_NO_NEURAL -ffunction-sections -fdata-sections $(INCLUDES)
 LDFLAGS  := $(MACHDEP) -Wl,-Map,$(BUILD)/$(TARGET).map -Wl,--gc-sections
 LIBPATHS := -L$(LIBOGC_LIB)
-LIBS     := -lwiiuse -lbte -logc -lm
+LIBS     := -laesnd -lwiiuse -lbte -logc -lm
 
 .PHONY: all clean
 

@@ -3,6 +3,7 @@
 #include "game/match_manager.hpp"
 #include "render/camera.hpp"
 #include "wii/gx_renderer.hpp"
+#include "wii/wii_audio.hpp"
 
 #include <gccore.h>
 #include <wiiuse/wpad.h>
@@ -163,6 +164,9 @@ int main() {
         return 1;
     }
 
+    auto audio = std::make_unique<rl::wii::WiiAudio>();
+    audio->Initialize(0.78f);
+
     // Allocate MatchManager on heap (never Wii stack!) — telemetry completely disabled via -DVROOM_NO_TELEMETRY
     auto match_mgr = std::make_unique<rl::MatchManager>();
 
@@ -195,6 +199,7 @@ int main() {
         }
         match_mgr->SetHumanControlled(true);
         match_mgr->StartMatch(cfg);
+        renderer.ClearParticles();
 
         const rl::PhysicsSnapshot snap = match_mgr->GetRenderSnapshot(1.0f);
         const uint8_t hid = match_mgr->HumanCarId(0);
@@ -243,8 +248,30 @@ int main() {
         }
 
         // 2 ticks at 120 Hz per 60 Hz Wii VSync frame
+        rl::StepEvents merged_ev{};
         for (int step = 0; step < 2; ++step) {
             match_mgr->Step(cin);
+            const rl::StepEvents& sev = match_mgr->LastStepEvents();
+            if (sev.num_ball_touches > 0 && merged_ev.num_ball_touches == 0) {
+                merged_ev.num_ball_touches = sev.num_ball_touches;
+                merged_ev.ball_touches = sev.ball_touches;
+            }
+            if (sev.ball_hit_backboard) {
+                merged_ev.ball_hit_backboard = true;
+                merged_ev.backboard_hit_speed = std::max(merged_ev.backboard_hit_speed, sev.backboard_hit_speed);
+            }
+            if (sev.num_boost_pickups > 0 && merged_ev.num_boost_pickups == 0) {
+                merged_ev.num_boost_pickups = sev.num_boost_pickups;
+                merged_ev.boost_pickups = sev.boost_pickups;
+            }
+            if (sev.num_demos > 0 && merged_ev.num_demos == 0) {
+                merged_ev.num_demos = sev.num_demos;
+                merged_ev.demos = sev.demos;
+            }
+            if (sev.goal_scored) {
+                merged_ev.goal_scored = true;
+                merged_ev.scoring_team = sev.scoring_team;
+            }
         }
 
         const rl::MatchState& ms = match_mgr->State();
@@ -258,6 +285,7 @@ int main() {
             const float dur = std::max(0.1f, ms.replay_duration_sec);
             const float progress = std::clamp(1.0f - (ms.phase_timer / dur), 0.0f, 1.0f);
             if (phase_changed) {
+                renderer.ClearParticles();
                 cam.ResetReplay(snap, ms.last_scorer_car_id, scoring_team);
             }
             cam.UpdateReplay(kFrameDt, snap, ms.last_scorer_car_id, scoring_team, progress);
@@ -265,15 +293,24 @@ int main() {
             if (phase_changed &&
                 (ms.phase == rl::MatchPhase::KickoffCountdown ||
                  ms.phase == rl::MatchPhase::OvertimeCountdown)) {
+                renderer.ClearParticles();
                 cam.Reset(snap.cars[hid].pos, snap.cars[hid].orient, snap.ball.pos);
             }
             cam.Update(kFrameDt, snap.cars[hid], snap.ball.pos);
         }
 
+        // Update 3D spatial audio (AESND) & GX particles
+        audio->Synth().SetListener(cam.Position(), cam.Target() - cam.Position(), cam.Up());
+        audio->Synth().UpdateFromFrame(snap, ms, merged_ev, cin, hid);
+        audio->Synth().UpdateRumbleAndLandingAudio(snap, ms, hid);
+        renderer.EmitStepEvents(snap, merged_ev);
+        renderer.EmitCarEffects(snap, kFrameDt);
+
         time_sec += kFrameDt;
         renderer.RenderFrame(snap, ms, cam, match_mgr->World().GetBoostPads(), hid, mode_label, time_sec);
     }
 
+    audio->Shutdown();
     renderer.Shutdown();
     return 0;
 }

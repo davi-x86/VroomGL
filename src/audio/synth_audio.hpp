@@ -2,7 +2,9 @@
 
 #include "core/types.hpp"
 
+#if !defined(GEKKO)
 #include <SDL2/SDL.h>
+#endif
 
 #include <array>
 #include <atomic>
@@ -150,14 +152,20 @@ private:
     static constexpr uint32_t CMD_QUEUE_CAP = 32; // Must be power of 2
     static constexpr uint32_t CMD_QUEUE_MASK = CMD_QUEUE_CAP - 1;
 
+#if !defined(GEKKO)
     static void SDLCALL AudioCallback(void* userdata, Uint8* stream, int len) noexcept;
+#endif
     void PushCmd(SfxId id, float gain = 1.0f, float pitch = 1.0f,
                  InternalSfx internal = InternalSfx::FromSfxId, float pan = 0.0f) noexcept;
     void StartVoiceOrFallback(const PlayCmd& cmd) noexcept;
     float NextNoise() noexcept;
     float NextPitchJitter(float min_pitch = 0.92f, float max_pitch = 1.08f) noexcept;
 
+#if !defined(GEKKO)
     SDL_AudioDeviceID device_id_ = 0;
+#else
+    uint32_t device_id_ = 0;
+#endif
     bool procedural_only_ = false;
 
     // Pre-loaded stereo float32 WAV buffers (populated only when LoadSoundBank is explicitly called)

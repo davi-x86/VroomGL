@@ -199,6 +199,7 @@ bool GxRenderer::Initialize() noexcept {
 }
 
 void GxRenderer::Shutdown() noexcept {
+    ClearParticles();
     arena_floor_dl_.Destroy();
     arena_walls_dl_.Destroy();
     car_blue_dl_.Destroy();
@@ -365,6 +366,161 @@ void GxRenderer::DrawTextCentered2D(float cx, float y, float scale, const char* 
     const size_t len = std::strlen(text);
     const float w = (len > 0) ? (static_cast<float>(len) * 6.0f - 1.0f) * scale : 0.0f;
     DrawText2D(cx - w * 0.5f, y, scale, text, r, g, b, a);
+}
+
+void GxRenderer::ClearParticles() noexcept {
+    for (auto& p : particles_) {
+        p.active = false;
+    }
+    particle_cursor_ = 0;
+}
+
+float GxRenderer::NextRand01() noexcept {
+    particle_rng_ ^= particle_rng_ << 13;
+    particle_rng_ ^= particle_rng_ >> 17;
+    particle_rng_ ^= particle_rng_ << 5;
+    return static_cast<float>(particle_rng_ & 0x00FFFFFFu) / static_cast<float>(0x01000000u);
+}
+
+void GxRenderer::SpawnParticle(const Vec3& pos, const Vec3& vel, float size, float life, u8 r, u8 g, u8 b) noexcept {
+    GxParticle& p = particles_[particle_cursor_ % particles_.size()];
+    ++particle_cursor_;
+    p.pos = pos;
+    p.vel = vel;
+    p.size = size;
+    p.life = life;
+    p.max_life = std::max(0.05f, life);
+    p.r = r;
+    p.g = g;
+    p.b = b;
+    p.active = true;
+}
+
+void GxRenderer::EmitStepEvents(const PhysicsSnapshot& snap, const StepEvents& ev) noexcept {
+    // Ball hit sparks
+    if (ev.num_ball_touches > 0) {
+        const int burst = std::clamp(static_cast<int>(ev.ball_touches[0].impulse_mag / 900.0f), 8, 18);
+        for (int k = 0; k < burst; ++k) {
+            Vec3 d{NextRand01() * 2.0f - 1.0f, NextRand01() * 2.0f - 1.0f, NextRand01() * 1.4f};
+            d = d.NormalizedSafe(Vec3::UnitZ());
+            const bool hot = (k % 3 == 0);
+            SpawnParticle(snap.ball.pos, d * (450.0f + NextRand01() * 750.0f),
+                          18.0f + NextRand01() * 10.0f, 0.28f + NextRand01() * 0.18f,
+                          255, hot ? 245 : 165, hot ? 200 : 45);
+        }
+    }
+
+    // Demo explosion
+    for (uint8_t i = 0; i < ev.num_demos; ++i) {
+        const uint8_t vid = ev.demos[i].victim_id;
+        const Vec3 origin = (vid < snap.num_cars) ? snap.cars[vid].pos : snap.ball.pos;
+        for (int k = 0; k < 28; ++k) {
+            Vec3 d{NextRand01() * 2.0f - 1.0f, NextRand01() * 2.0f - 1.0f, NextRand01() * 1.5f};
+            d = d.NormalizedSafe(Vec3::UnitZ());
+            SpawnParticle(origin, d * (500.0f + NextRand01() * 1200.0f),
+                          32.0f + NextRand01() * 20.0f, 0.48f + NextRand01() * 0.30f,
+                          255, (k % 2 == 0) ? 120 : 220, 35);
+        }
+    }
+
+    // Goal explosion
+    if (ev.goal_scored) {
+        const bool blue = (ev.scoring_team == Team::Blue);
+        for (int k = 0; k < 72; ++k) {
+            Vec3 d{NextRand01() * 2.0f - 1.0f, NextRand01() * 2.0f - 1.0f, NextRand01() * 1.6f - 0.2f};
+            d = d.NormalizedSafe(Vec3::UnitZ());
+            const bool bright = (k % 3 == 0);
+            const u8 pr = bright ? 255 : (blue ? 50 : 255);
+            const u8 pg = bright ? 245 : (blue ? 190 : 125);
+            const u8 pb = bright ? 220 : (blue ? 255 : 35);
+            SpawnParticle(snap.ball.pos, d * (700.0f + NextRand01() * 1900.0f),
+                          38.0f + NextRand01() * 34.0f, 0.65f + NextRand01() * 0.55f,
+                          pr, pg, pb);
+        }
+    }
+}
+
+void GxRenderer::EmitCarEffects(const PhysicsSnapshot& snap, float dt) noexcept {
+    (void)dt;
+    for (uint8_t i = 0; i < snap.num_cars && i < cfg::MAX_CARS; ++i) {
+        const CarState& car = snap.cars[i];
+        if (car.is_demolished) {
+            continue;
+        }
+        if (car.is_boosting) {
+            const Mat3 basis = car.orient.ToMat3();
+            const Vec3 back = -basis.Forward();
+            const Vec3 up = basis.Up();
+            const Vec3 nozzle = car.pos + back * 54.0f + up * 12.0f;
+            for (int k = 0; k < 2; ++k) {
+                Vec3 jitter{(NextRand01() - 0.5f) * 140.0f, (NextRand01() - 0.5f) * 140.0f, (NextRand01() - 0.5f) * 90.0f};
+                SpawnParticle(nozzle, back * (480.0f + NextRand01() * 260.0f) + jitter,
+                              18.0f + NextRand01() * 12.0f, 0.16f + NextRand01() * 0.10f,
+                              255, (k == 0) ? 165 : 225, (k == 0) ? 35 : 95);
+            }
+        } else if (car.is_supersonic && NextRand01() < 0.45f) {
+            const Mat3 basis = car.orient.ToMat3();
+            const Vec3 back = -basis.Forward();
+            const bool blue = (car.team == Team::Blue);
+            SpawnParticle(car.pos + back * 46.0f + Vec3{0.0f, 0.0f, 10.0f}, back * 180.0f,
+                          14.0f, 0.18f, blue ? 75 : 255, blue ? 210 : 155, blue ? 255 : 45);
+        }
+    }
+}
+
+void GxRenderer::UpdateParticles(float dt) noexcept {
+    for (auto& p : particles_) {
+        if (!p.active) continue;
+        p.life -= dt;
+        if (p.life <= 0.0f) {
+            p.active = false;
+            continue;
+        }
+        p.pos += p.vel * dt;
+        p.vel *= std::max(0.0f, 1.0f - 1.8f * dt);
+    }
+}
+
+void GxRenderer::RenderParticles(const Camera& cam, const Mtx view) noexcept {
+    u32 active_n = 0;
+    for (const auto& p : particles_) {
+        if (p.active) ++active_n;
+    }
+    if (active_n == 0) return;
+
+    const Vec3 fwd = (cam.Target() - cam.Position()).Normalized();
+    const Vec3 right = fwd.Cross(cam.Up()).Normalized();
+    const Vec3 up = right.Cross(fwd).Normalized();
+
+    GX_LoadPosMtxImm(const_cast<f32(*)[4]>(view), GX_PNMTX0);
+    GX_SetCurrentMtx(GX_PNMTX0);
+    GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
+    GX_SetCullMode(GX_CULL_NONE);
+    GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_ONE, GX_LO_CLEAR);
+    GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+
+    GX_ClearVtxDesc();
+    GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+    GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+
+    GX_Begin(GX_QUADS, GX_VTXFMT1, static_cast<u16>(active_n * 4u));
+    for (const auto& p : particles_) {
+        if (!p.active) continue;
+        const float frac = std::clamp(p.life / p.max_life, 0.0f, 1.0f);
+        const float hs = p.size * (0.45f + 0.55f * frac);
+        const u8 a = static_cast<u8>(std::clamp(frac * 235.0f, 0.0f, 255.0f));
+        const Vec3 rx = right * hs;
+        const Vec3 uy = up * hs;
+        const Vec3 v0 = p.pos - rx - uy;
+        const Vec3 v1 = p.pos + rx - uy;
+        const Vec3 v2 = p.pos + rx + uy;
+        const Vec3 v3 = p.pos - rx + uy;
+        GX_Position3f32(v0.x, v0.y, v0.z); GX_Color4u8(p.r, p.g, p.b, a);
+        GX_Position3f32(v1.x, v1.y, v1.z); GX_Color4u8(p.r, p.g, p.b, a);
+        GX_Position3f32(v2.x, v2.y, v2.z); GX_Color4u8(p.r, p.g, p.b, a);
+        GX_Position3f32(v3.x, v3.y, v3.z); GX_Color4u8(p.r, p.g, p.b, a);
+    }
+    GX_End();
 }
 
 void GxRenderer::DrawHud(const PhysicsSnapshot& snap, const MatchState& match,
@@ -641,6 +797,10 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         ComputeNormalMtx(smv, snm);
         DrawMesh(shadow_disc_dl_, smv, snm);
     }
+
+    // 3b. Additive 3D Billboard Particles (boost flames, ball sparks, goal/demo explosions)
+    UpdateParticles(dt);
+    RenderParticles(cam, view);
 
     // 4. 2D Orthographic GX HUD (Scoreboard, Clock, Phase Banners, Boost)
     DrawHud(snap, match, human_car_id, cam.IsBallCam(), mode_label);

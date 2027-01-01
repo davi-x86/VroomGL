@@ -41,6 +41,7 @@ inline void AdvancePhase(float& phase, float freq) noexcept {
     }
 }
 
+#if !defined(GEKKO)
 bool LoadSingleWavToStereoFloat(const std::string& path, std::vector<float>& out_stereo) noexcept {
     SDL_AudioSpec spec{};
     Uint8* raw_buf = nullptr;
@@ -93,6 +94,7 @@ bool LoadSingleWavToStereoFloat(const std::string& path, std::vector<float>& out
     SDL_FreeWAV(raw_buf);
     return out_stereo.size() >= 2;
 }
+#endif
 } // namespace
 
 SynthAudio::~SynthAudio() {
@@ -100,6 +102,11 @@ SynthAudio::~SynthAudio() {
 }
 
 int SynthAudio::LoadSoundBank(const std::string& dir) noexcept {
+#if defined(GEKKO)
+    (void)dir;
+    loaded_samples_ = 0;
+    return 0;
+#else
     // Only call while audio device is closed/paused so there is no concurrent access to samples_.
     loaded_samples_ = 0;
     for (size_t i = 0; i < NUM_SFX; ++i) {
@@ -112,6 +119,7 @@ int SynthAudio::LoadSoundBank(const std::string& dir) noexcept {
         }
     }
     return loaded_samples_;
+#endif
 }
 
 bool SynthAudio::Initialize(float master_volume) noexcept {
@@ -119,6 +127,10 @@ bool SynthAudio::Initialize(float master_volume) noexcept {
     SetMasterVolume(master_volume);
     // Live game runtime runs 100% procedurally in C++ with zero dependency on WAV playback.
     procedural_only_ = true;
+#if defined(GEKKO)
+    device_id_ = 1;
+    return true;
+#else
     std::fprintf(stdout, "[Audio] Initialized 100%% procedural C++ audio engine\n");
 
     if ((SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) == 0) {
@@ -143,13 +155,18 @@ bool SynthAudio::Initialize(float master_volume) noexcept {
 
     SDL_PauseAudioDevice(device_id_, 0);
     return true;
+#endif
 }
 
 void SynthAudio::Shutdown() noexcept {
+#if !defined(GEKKO)
     if (device_id_ != 0) {
         SDL_CloseAudioDevice(device_id_);
         device_id_ = 0;
     }
+#else
+    device_id_ = 0;
+#endif
 }
 
 void SynthAudio::SetMasterVolume(float volume) noexcept {
@@ -1430,6 +1447,7 @@ void SynthAudio::RenderSamples(float* out_stereo, int num_frames) noexcept {
     }
 }
 
+#if !defined(GEKKO)
 void SDLCALL SynthAudio::AudioCallback(void* userdata, Uint8* stream, int len) noexcept {
     auto* self = static_cast<SynthAudio*>(userdata);
     auto* out = reinterpret_cast<float*>(stream);
@@ -1438,5 +1456,6 @@ void SDLCALL SynthAudio::AudioCallback(void* userdata, Uint8* stream, int len) n
         self->RenderSamples(out, num_frames);
     }
 }
+#endif
 
 } // namespace rl
