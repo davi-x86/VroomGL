@@ -37,7 +37,7 @@ CPP_SRCS := \
 OBJS := $(patsubst ../src/%.cpp,$(BUILD)/%.o,$(CPP_SRCS))
 
 INCLUDES := -I../src -I$(LIBOGC_INC)
-CXXFLAGS := $(MACHDEP) -O2 -Wall -Wextra -std=gnu++20 -DVROOM_NO_TELEMETRY -DVROOM_NO_NEURAL -ffunction-sections -fdata-sections $(INCLUDES)
+CXXFLAGS := $(MACHDEP) -O2 -g -Wall -Wextra -std=gnu++20 -DVROOM_NO_TELEMETRY -DVROOM_NO_NEURAL -ffunction-sections -fdata-sections $(INCLUDES)
 LDFLAGS  := $(MACHDEP) -Wl,-Map,$(BUILD)/$(TARGET).map -Wl,--gc-sections
 LIBPATHS := -L$(LIBOGC_LIB)
 LIBS     := -laesnd -lwiiuse -lbte -logc -lm
