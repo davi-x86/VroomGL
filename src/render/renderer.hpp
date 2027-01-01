@@ -98,26 +98,52 @@ private:
         GLuint vbo = 0;
         GLuint ebo = 0;
         GLsizei index_count = 0;
+        GLenum index_type = GL_UNSIGNED_INT;
 
         void Upload(const MeshData& data);
         void Destroy() noexcept;
         void Draw(GLenum mode = GL_TRIANGLES) const noexcept;
+        void DrawInstanced(GLsizei instance_count, GLenum mode = GL_TRIANGLES) const noexcept;
+    };
+
+    struct BoostInstance {
+        Vec3 pos{};
+        Vec3 scale{1.0f, 1.0f, 1.0f};
+        Vec3 tint{1.0f, 1.0f, 1.0f};
+        Vec3 emissive{};
+    };
+
+    struct FrustumPlane {
+        float a = 0.0f;
+        float b = 0.0f;
+        float c = 0.0f;
+        float d = 0.0f;
     };
 
     bool CreateFBO(int w, int h);
     void DestroyFBO() noexcept;
     void UseShader(const Shader& s) noexcept;
-    void DrawMeshTransform(const GpuMesh& mesh, const Mat4& model, const Mat4& view_proj,
-                           const Vec3& tint, const Vec3& emissive, float alpha = 1.0f,
-                           GLenum mode = GL_TRIANGLES,
-                           GLuint decal_tex = 0,
-                           bool decal_tint_accent = false,
-                           const Vec3& accent_color = {1.0f, 1.0f, 1.0f},
-                           const Vec3& finish_params = {0.35f, 32.0f, 0.22f},
-                           bool is_pearlescent = false,
-                           bool is_car_body = false,
-                           int surface_mode = 0);
-    void DrawBallIndicators(const BallState& ball, const HeatseekerState& hs, const Mat4& view_proj);
+    void UploadPassUniforms(const Shader& s,
+                            const Mat4& view_proj,
+                            const Vec3& cam_pos,
+                            const Vec3& light_dir_norm,
+                            const Vec3& light_color,
+                            const Vec3& ambient_low,
+                            const Vec3& ambient_high) const noexcept;
+    void DrawSimpleMesh(const GpuMesh& mesh, const Mat4& model,
+                        const Vec3& tint, const Vec3& emissive,
+                        float alpha = 1.0f, GLenum mode = GL_TRIANGLES);
+    void DrawCarMesh(const GpuMesh& mesh, const Mat4& model,
+                     const Vec3& tint, const Vec3& emissive,
+                     GLuint decal_tex, bool decal_tint_accent,
+                     const Vec3& accent_color, const Vec3& finish_params,
+                     bool is_pearlescent, GLuint& bound_decal_tex);
+    void DrawArenaMesh(const GpuMesh& mesh, const Mat4& model,
+                       const Vec3& tint, const Vec3& emissive,
+                       float alpha, GLenum mode,
+                       const Vec3& finish_params, int surface_mode);
+    void DrawBallIndicators(const BallState& ball, const HeatseekerState& hs,
+                            const std::array<FrustumPlane, 6>& frustum);
     void DrawRumbleEffects(const PhysicsSnapshot& snap, const MatchState& match,
                            const Mat4& view_proj, float time_sec) noexcept;
     void DrawScenePass(const PhysicsSnapshot& snap,
@@ -135,7 +161,12 @@ private:
     float res_scale_ = 1.0f;
     bool ready_ = false;
 
-    Shader world_shader_;
+    Shader world_simple_shader_;
+    Shader world_car_shader_;
+    Shader world_floor_shader_;
+    Shader world_glass_shader_;
+    Shader world_arena_shader_;
+    Shader boost_instanced_shader_;
     Shader blit_shader_;
 
     GLuint fbo_ = 0;
@@ -143,6 +174,10 @@ private:
     GLuint fbo_depth_rbo_ = 0;
     GLuint quad_vao_ = 0;
     GLuint quad_vbo_ = 0;
+    GLuint boost_base_inst_vbo_ = 0;
+    GLuint boost_orb_inst_vbo_ = 0;
+    std::array<BoostInstance, cfg::NUM_BOOST_PADS> scratch_boost_bases_{};
+    std::array<BoostInstance, cfg::NUM_BOOST_PADS> scratch_boost_orbs_{};
 
     GpuMesh arena_floor_;
     GpuMesh arena_walls_;

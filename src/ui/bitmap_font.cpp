@@ -1,9 +1,13 @@
 #include "ui/bitmap_font.hpp"
 #include "render/camera.hpp"
+#if defined(__ANDROID__)
+#include <SDL.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <vector>
 
@@ -82,6 +86,31 @@ bool TryReadFileBytes(const char* path, std::vector<uint8_t>& out) {
     if (!path || path[0] == '\0') {
         return false;
     }
+#if defined(__ANDROID__)
+    const char* rel = path;
+    if (std::strncmp(path, "assets/", 7) == 0) {
+        rel = path + 7;
+    }
+    SDL_RWops* rw = SDL_RWFromFile(rel, "rb");
+    if (!rw) {
+        rw = SDL_RWFromFile(path, "rb");
+    }
+    if (rw) {
+        const Sint64 sz = SDL_RWsize(rw);
+        if (sz > 0 && sz <= 16 * 1024 * 1024) {
+            out.resize(static_cast<size_t>(sz));
+            const size_t got = SDL_RWread(rw, out.data(), 1, static_cast<size_t>(sz));
+            SDL_RWclose(rw);
+            if (got == static_cast<size_t>(sz)) {
+                return true;
+            }
+            out.clear();
+        } else {
+            SDL_RWclose(rw);
+        }
+    }
+    return false;
+#else
     std::ifstream ifs(path, std::ios::binary | std::ios::ate);
     if (!ifs.is_open()) {
         return false;
@@ -93,18 +122,21 @@ bool TryReadFileBytes(const char* path, std::vector<uint8_t>& out) {
     ifs.seekg(0, std::ios::beg);
     out.resize(static_cast<size_t>(sz));
     return static_cast<bool>(ifs.read(reinterpret_cast<char*>(out.data()), sz));
+#endif
 }
 
 constexpr const char* kUiVertSrc = R"GLSL(
 #version 330 core
-layout(location = 0) in vec2 a_pos;
-layout(location = 1) in vec2 a_uv;
-layout(location = 2) in vec4 a_col;
+// RL_EXPLICIT_PRECISION
+precision highp float;
+layout(location = 0) in highp vec2 a_pos;
+layout(location = 1) in highp vec2 a_uv;
+layout(location = 2) in mediump vec4 a_col;
 
-uniform mat4 u_ortho;
+uniform highp mat4 u_ortho;
 
-out vec2 v_uv;
-out vec4 v_col;
+out highp vec2 v_uv;
+out mediump vec4 v_col;
 
 void main() {
     v_uv = a_uv;
@@ -115,15 +147,17 @@ void main() {
 
 constexpr const char* kUiFragSrc = R"GLSL(
 #version 330 core
-in vec2 v_uv;
-in vec4 v_col;
+// RL_EXPLICIT_PRECISION
+precision mediump float;
+in highp vec2 v_uv;
+in mediump vec4 v_col;
 
 uniform sampler2D u_atlas;
 
-out vec4 frag_color;
+out mediump vec4 frag_color;
 
 void main() {
-    vec4 texel = texture(u_atlas, v_uv);
+    mediump vec4 texel = texture(u_atlas, v_uv);
     frag_color = vec4(v_col.rgb, v_col.a * texel.a);
 }
 )GLSL";

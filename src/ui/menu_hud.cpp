@@ -6747,6 +6747,137 @@ bool MenuHud::DrawHud(BitmapFont& font,
     return skip_replay_clicked;
 }
 
+#if defined(__ANDROID__)
+void MenuHud::DrawTouchControls(BitmapFont& font,
+                                int win_w, int win_h,
+                                const InputManager::TouchOverlayState& ts,
+                                bool ball_cam_active) noexcept {
+    if (!sdf_ui_.InitializeGL()) {
+        return;
+    }
+    const float wf = static_cast<float>(std::max(1, win_w));
+    const float hf = static_cast<float>(std::max(1, win_h));
+    const auto lay = InputManager::ComputeTouchLayout(win_w, win_h);
+    constexpr float kTwoPi = 6.283185307f;
+
+    sdf_ui_.BeginFrame(win_w, win_h);
+    font.Flush();
+
+    // 1. Floating Virtual Thumbstick (matching HUD dark-glass + cyan ring theme)
+    {
+        const float sox = ts.stick_active ? (ts.stick_origin_x * wf) : lay.stick_cx;
+        const float soy = ts.stick_active ? (ts.stick_origin_y * hf) : lay.stick_cy;
+        const float srad = lay.stick_r;
+        const float base_alpha = ts.stick_active ? 0.56f : 0.34f;
+
+        // Dark-glass backing disc
+        sdf_ui_.DrawRoundedBox(sox - srad, soy - srad, srad * 2.0f, srad * 2.0f,
+                               srad, 0.0f,
+                               {0.05f, 0.09f, 0.16f, base_alpha * 0.72f},
+                               {0.02f, 0.04f, 0.09f, base_alpha * 0.85f},
+                               {0.18f, 0.74f, 1.00f, ts.stick_active ? 0.85f : 0.42f},
+                               ts.stick_active ? 2.2f : 1.5f,
+                               ts.stick_active ? 8.0f : 2.0f);
+
+        // Subtle inner guide ring
+        sdf_ui_.DrawArc(sox, soy, srad * 0.62f, 1.6f, 0.0f, kTwoPi,
+                        {0.34f, 0.82f, 1.00f, ts.stick_active ? 0.42f : 0.18f},
+                        {0.16f, 0.52f, 0.90f, ts.stick_active ? 0.32f : 0.12f},
+                        {0.20f, 0.78f, 1.00f, 0.0f}, 0.0f, 0.0f);
+
+        // Cardinal directional ticks (N/S/E/W)
+        const float t_len = 8.0f;
+        const float t_w = 2.5f;
+        const float t_off = srad * 0.84f;
+        const SdfColor t_col{0.58f, 0.88f, 1.00f, ts.stick_active ? 0.65f : 0.34f};
+        sdf_ui_.DrawRoundedBox(sox - t_w * 0.5f, soy - t_off - t_len * 0.5f, t_w, t_len, 1.2f, 0.0f, t_col, t_col, {0,0,0,0}, 0.0f, 0.0f);
+        sdf_ui_.DrawRoundedBox(sox - t_w * 0.5f, soy + t_off - t_len * 0.5f, t_w, t_len, 1.2f, 0.0f, t_col, t_col, {0,0,0,0}, 0.0f, 0.0f);
+        sdf_ui_.DrawRoundedBox(sox - t_off - t_len * 0.5f, soy - t_w * 0.5f, t_len, t_w, 1.2f, 0.0f, t_col, t_col, {0,0,0,0}, 0.0f, 0.0f);
+        sdf_ui_.DrawRoundedBox(sox + t_off - t_len * 0.5f, soy - t_w * 0.5f, t_len, t_w, 1.2f, 0.0f, t_col, t_col, {0,0,0,0}, 0.0f, 0.0f);
+
+        // Thumb knob (anti-aliased glowing disc)
+        const float kox = sox + ts.stick_x * srad * 0.68f;
+        const float koy = soy + ts.stick_y * srad * 0.68f;
+        const float krad = srad * 0.36f;
+        sdf_ui_.DrawRoundedBox(kox - krad, koy - krad, krad * 2.0f, krad * 2.0f,
+                               krad, 0.0f,
+                               {ts.stick_active ? 0.28f : 0.14f, ts.stick_active ? 0.78f : 0.36f, 1.00f, ts.stick_active ? 0.90f : 0.58f},
+                               {0.08f, 0.30f, 0.56f, ts.stick_active ? 0.92f : 0.66f},
+                               {0.82f, 0.96f, 1.00f, ts.stick_active ? 0.98f : 0.65f},
+                               1.8f, ts.stick_active ? 10.0f : 3.0f);
+    }
+
+    // Helper for sleek circular dark-glass action buttons (uses exact pixel TouchLayout)
+    auto draw_action_circle = [&](float cx, float cy, float rad, const char* lbl,
+                                  bool down, float ar, float ag, float ab) {
+        const float fill_a = down ? 0.88f : 0.54f;
+
+        sdf_ui_.DrawRoundedBox(cx - rad, cy - rad, rad * 2.0f, rad * 2.0f,
+                               rad, 0.0f,
+                               {down ? (0.14f + ar * 0.36f) : (0.05f + ar * 0.08f),
+                                down ? (0.18f + ag * 0.36f) : (0.09f + ag * 0.08f),
+                                down ? (0.24f + ab * 0.36f) : (0.15f + ab * 0.08f), fill_a},
+                               {0.02f, 0.04f, 0.09f, down ? 0.92f : 0.66f},
+                               {ar, ag, ab, down ? 1.00f : 0.68f},
+                               down ? 2.6f : 1.7f, down ? 12.0f : 4.0f);
+
+        sdf_ui_.DrawArc(cx, cy, rad * 0.82f, down ? 2.6f : 1.6f, -2.35f, 4.70f,
+                        {ar, ag, ab, down ? 0.95f : 0.45f},
+                        {ar * 0.6f, ag * 0.6f, ab * 0.6f, down ? 0.70f : 0.25f},
+                        {ar, ag, ab, 0.0f}, 0.0f, 0.0f);
+
+        font.DrawTextCentered(cx, cy + rad * 0.22f, 0.92f, lbl,
+                              down ? 1.0f : 0.92f, down ? 1.0f : 0.95f, 1.0f, down ? 1.0f : 0.86f);
+    };
+
+    // 2. Right-side Action Cluster (BOOST, JUMP, SLIDE)
+    draw_action_circle(lay.boost_cx, lay.boost_cy, lay.boost_r, "BOOST", ts.boost_down, 1.00f, 0.56f, 0.12f);
+    draw_action_circle(lay.jump_cx,  lay.jump_cy,  lay.jump_r,  "JUMP",  ts.jump_down,  0.18f, 0.78f, 1.00f);
+    draw_action_circle(lay.slide_cx, lay.slide_cy, lay.slide_r, "SLIDE", ts.slide_down, 0.22f, 0.90f, 0.58f);
+
+    // 3. Top Utility Skewed Chamfered Pills (CAM & Pause ||)
+    {
+        const bool cam_hi = ball_cam_active || ts.cam_down;
+        sdf_ui_.DrawChamferBox(lay.cam_cx - lay.cam_w * 0.5f, lay.cam_cy - lay.cam_h * 0.5f,
+                               lay.cam_w, lay.cam_h, 8.0f, kSkewPill,
+                               {ts.cam_down ? 0.16f : 0.05f, ts.cam_down ? 0.44f : 0.10f, ts.cam_down ? 0.70f : 0.19f, 0.82f},
+                               {0.02f, 0.05f, 0.11f, 0.88f},
+                               {cam_hi ? 0.24f : 0.52f, cam_hi ? 0.82f : 0.68f, 1.00f, cam_hi ? 0.96f : 0.58f},
+                               ts.cam_down ? 2.2f : 1.4f, ts.cam_down ? 8.0f : 2.0f);
+        font.DrawTextCentered(lay.cam_cx, lay.cam_cy - 5.5f, 1.05f, "CAM",
+                              cam_hi ? 0.45f : 0.88f, cam_hi ? 0.90f : 0.93f, 1.0f, 0.98f);
+
+        sdf_ui_.DrawChamferBox(lay.pause_cx - lay.pause_w * 0.5f, lay.pause_cy - lay.pause_h * 0.5f,
+                               lay.pause_w, lay.pause_h, 8.0f, kSkewPill,
+                               {ts.pause_down ? 0.20f : 0.05f, ts.pause_down ? 0.34f : 0.10f, ts.pause_down ? 0.52f : 0.19f, 0.82f},
+                               {0.02f, 0.05f, 0.11f, 0.88f},
+                               {0.62f, 0.80f, 1.00f, ts.pause_down ? 0.98f : 0.56f},
+                               ts.pause_down ? 2.2f : 1.4f, ts.pause_down ? 8.0f : 1.5f);
+        const float bh = lay.pause_h * 0.42f;
+        const float bw = 4.5f;
+        const SdfColor bcol{0.94f, 0.97f, 1.00f, ts.pause_down ? 1.0f : 0.90f};
+        sdf_ui_.DrawRoundedBox(lay.pause_cx - 7.5f, lay.pause_cy - bh * 0.5f, bw, bh, 1.5f, 0.0f, bcol, bcol, {0,0,0,0}, 0.0f, 0.0f);
+        sdf_ui_.DrawRoundedBox(lay.pause_cx + 3.0f, lay.pause_cy - bh * 0.5f, bw, bh, 1.5f, 0.0f, bcol, bcol, {0,0,0,0}, 0.0f, 0.0f);
+    }
+
+    // Crisp vector icons centered inside the action circles
+    {
+        ProceduralArt::DrawVectorIcon(font, ProceduralArt::VectorIcon::Boost,
+                                      lay.boost_cx, lay.boost_cy - lay.boost_r * 0.18f, lay.boost_r * 0.62f,
+                                      1.00f, 0.82f, 0.30f, ts.boost_down ? 1.0f : 0.92f);
+        ProceduralArt::DrawVectorIcon(font, ProceduralArt::VectorIcon::Arrow,
+                                      lay.jump_cx, lay.jump_cy - lay.jump_r * 0.18f, lay.jump_r * 0.58f,
+                                      0.42f, 0.90f, 1.00f, ts.jump_down ? 1.0f : 0.92f);
+        ProceduralArt::DrawVectorIcon(font, ProceduralArt::VectorIcon::Controller,
+                                      lay.slide_cx, lay.slide_cy - lay.slide_r * 0.18f, lay.slide_r * 0.62f,
+                                      0.40f, 0.98f, 0.68f, ts.slide_down ? 1.0f : 0.92f);
+    }
+
+    sdf_ui_.Flush(nullptr);
+    font.Flush();
+}
+#endif
+
 MenuAction MenuHud::HandleLanLobbyMenu(BitmapFont& font, int win_w, int win_h,
                                        InputManager& input, UserSettings& settings,
                                        LanSession* lan) {

@@ -2,7 +2,11 @@
 
 #include "core/types.hpp"
 
+#if defined(__ANDROID__)
+#include <SDL.h>
+#else
 #include <SDL2/SDL.h>
+#endif
 
 #include <array>
 #include <cstddef>
@@ -73,6 +77,32 @@ public:
     [[nodiscard]] bool ConsumeMenuBack() noexcept;
     [[nodiscard]] PlayerMenuInput ConsumePlayerMenuInput(uint8_t player_idx, uint8_t num_local_players) noexcept;
     [[nodiscard]] bool HasController() const noexcept { return ConnectedControllerCount() > 0; }
+#if defined(__ANDROID__)
+    struct TouchLayout {
+        float stick_cx = 0.0f, stick_cy = 0.0f, stick_r = 0.0f;
+        float boost_cx = 0.0f, boost_cy = 0.0f, boost_r = 0.0f;
+        float jump_cx  = 0.0f, jump_cy  = 0.0f, jump_r  = 0.0f;
+        float slide_cx = 0.0f, slide_cy = 0.0f, slide_r = 0.0f;
+        float cam_cx   = 0.0f, cam_cy   = 0.0f, cam_w   = 0.0f, cam_h   = 0.0f;
+        float pause_cx = 0.0f, pause_cy = 0.0f, pause_w = 0.0f, pause_h = 0.0f;
+    };
+    static TouchLayout ComputeTouchLayout(int win_w, int win_h) noexcept;
+    struct TouchOverlayState {
+        bool stick_active = false;
+        float stick_origin_x = 0.0f;
+        float stick_origin_y = 0.0f;
+        float stick_x = 0.0f;
+        float stick_y = 0.0f;
+        bool boost_down = false;
+        bool jump_down = false;
+        bool slide_down = false;
+        bool cam_down = false;
+        bool pause_down = false;
+    };
+    void SetTouchControlsEnabled(bool enabled) noexcept { touch_controls_enabled_ = enabled; }
+    void SetTouchWindowSize(int w, int h) noexcept { touch_win_w_ = (w > 1 ? w : 1); touch_win_h_ = (h > 1 ? h : 1); }
+    [[nodiscard]] const TouchOverlayState& GetTouchOverlayState() const noexcept { return touch_state_; }
+#endif
     [[nodiscard]] int ConnectedControllerCount() const noexcept;
     [[nodiscard]] ControllerType ActiveControllerType() const noexcept;
     [[nodiscard]] ControllerType ControllerTypeForPlayer(uint8_t player_idx, uint8_t num_local_players = 1) const noexcept;
@@ -174,6 +204,25 @@ private:
     bool prev_fp_down_down_ = false;
     bool prev_fp_left_down_ = false;
     mutable CarInput last_p1_input_{};
+
+#if defined(__ANDROID__)
+    struct TouchFinger {
+        SDL_FingerID id = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+        bool active = false;
+    };
+    std::array<TouchFinger, 8> touch_fingers_{};
+    bool touch_controls_enabled_ = false;
+    int touch_win_w_ = 1280;
+    int touch_win_h_ = 800;
+    SDL_FingerID stick_finger_id_ = -1;
+    bool stick_finger_active_ = false;
+    bool prev_touch_cam_down_ = false;
+    bool prev_touch_pause_down_ = false;
+    TouchOverlayState touch_state_{};
+    void UpdateTouchState() noexcept;
+#endif
 };
 
 } // namespace rl

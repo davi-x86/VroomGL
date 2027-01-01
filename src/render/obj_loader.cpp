@@ -1,5 +1,9 @@
 #include "render/obj_loader.hpp"
 
+#if defined(__ANDROID__)
+#include <SDL.h>
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -73,12 +77,45 @@ MaterialInfo DefaultMaterialForName(const std::string& name) {
     return {{1.0f, 1.0f, 1.0f}, true};
 }
 
+#if defined(__ANDROID__)
+bool ReadAndroidAssetText(const std::string& path, std::string& out_text) {
+    const char* rel = path.c_str();
+    if (path.rfind("assets/", 0) == 0) {
+        rel = path.c_str() + 7;
+    }
+    SDL_RWops* rw = SDL_RWFromFile(rel, "rb");
+    if (!rw) {
+        rw = SDL_RWFromFile(path.c_str(), "rb");
+    }
+    if (!rw) {
+        return false;
+    }
+    const Sint64 sz = SDL_RWsize(rw);
+    if (sz <= 0 || sz > 16 * 1024 * 1024) {
+        SDL_RWclose(rw);
+        return false;
+    }
+    out_text.resize(static_cast<size_t>(sz));
+    const size_t got = SDL_RWread(rw, out_text.data(), 1, static_cast<size_t>(sz));
+    SDL_RWclose(rw);
+    return got == static_cast<size_t>(sz);
+}
+#endif
+
 void ParseMtlFile(const fs::path& mtl_path,
                   std::unordered_map<std::string, MaterialInfo>& materials) {
+#if defined(__ANDROID__)
+    std::string mtl_text;
+    if (!ReadAndroidAssetText(mtl_path.string(), mtl_text)) {
+        return;
+    }
+    std::istringstream ifs(mtl_text);
+#else
     std::ifstream ifs(mtl_path);
     if (!ifs.is_open()) {
         return;
     }
+#endif
 
     std::string line;
     std::string current_name;
@@ -188,6 +225,9 @@ std::string FindCarModelPath(const char* body_slug) {
         return {};
     }
     const std::string rel = std::string("assets/models/") + body_slug + ".obj";
+#if defined(__ANDROID__)
+    return rel;
+#else
     std::error_code ec;
     if (fs::is_regular_file(rel, ec)) {
         return rel;
@@ -197,13 +237,22 @@ std::string FindCarModelPath(const char* body_slug) {
         return parent_rel;
     }
     return {};
+#endif
 }
 
 bool LoadCarObj(const std::string& obj_path, MeshData& out_mesh) {
+#if defined(__ANDROID__)
+    std::string obj_text;
+    if (!ReadAndroidAssetText(obj_path, obj_text)) {
+        return false;
+    }
+    std::istringstream ifs(obj_text);
+#else
     std::ifstream ifs(obj_path);
     if (!ifs.is_open()) {
         return false;
     }
+#endif
 
     const fs::path base_dir = fs::path(obj_path).parent_path();
 

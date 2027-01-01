@@ -1,4 +1,5 @@
 #include "app/application.hpp"
+#include "ai/bot_controller.hpp"
 #include "core/constants.hpp"
 #include "core/cosmetics.hpp"
 #include "game/match_manager.hpp"
@@ -406,6 +407,30 @@ void Application::SaveSeasonToDisk() const {
 
 bool Application::Initialize(int width, int height) {
     Shutdown();
+#if defined(__ANDROID__)
+    if (const char* base = SDL_AndroidGetInternalStoragePath()) {
+        const std::string dir(base);
+        settings_path_ = dir + "/settings.cfg";
+        season_path_ = dir + "/season.cfg";
+        // Copy neural bot policy from APK assets into internal storage once so pure C++ NNPolicy can fread it.
+        const std::string policy_dst = dir + "/rl_policy.bin";
+        if (SDL_RWops* src = SDL_RWFromFile("artifacts/rl_policy.bin", "rb")) {
+            const Sint64 sz = SDL_RWsize(src);
+            if (sz > 0 && sz < 8 * 1024 * 1024) {
+                std::vector<uint8_t> buf(static_cast<size_t>(sz));
+                const size_t got = SDL_RWread(src, buf.data(), 1, buf.size());
+                if (got == buf.size()) {
+                    if (std::FILE* fp = std::fopen(policy_dst.c_str(), "wb")) {
+                        (void)std::fwrite(buf.data(), 1, buf.size(), fp);
+                        std::fclose(fp);
+                        (void)BotController::LoadNeuralPolicy(policy_dst.c_str());
+                    }
+                }
+            }
+            SDL_RWclose(src);
+        }
+    }
+#endif
     win_w_ = std::max(320, width);
     win_h_ = std::max(240, height);
     LoadSettingsFromDisk();
@@ -420,11 +445,40 @@ bool Application::Initialize(int width, int height) {
     }
     sdl_initialized_ = true;
 
+#if defined(__ANDROID__)
+    // Prevent Android touch events from synthesizing left mouse clicks (which are bound to Boost!).
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+
+    window_ = SDL_CreateWindow(
+        "vroomGL",
+        SDL_WINDOWPOS_UNDEFINED,
+        SDL_WINDOWPOS_UNDEFINED,
+        win_w_,
+        win_h_,
+        SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_SHOWN);
+    if (window_) {
+        SDL_GetWindowSize(window_, &win_w_, &win_h_);
+        input_.SetTouchWindowSize(win_w_, win_h_);
+    }
+#else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
 
     window_ = SDL_CreateWindow(
         "vroomGL (C++20 / OpenGL 3.3)",
@@ -433,6 +487,7 @@ bool Application::Initialize(int width, int height) {
         win_w_,
         win_h_,
         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN);
+#endif
 
     if (!window_) {
         std::fprintf(stderr, "[Application] SDL_CreateWindow failed: %s\n", SDL_GetError());
@@ -747,6 +802,37 @@ int Application::Run() {
 
     const double perf_freq = static_cast<double>(SDL_GetPerformanceFrequency());
     Uint64 prev_counter = SDL_GetPerformanceCounter();
+#if defined(__ANDROID__)
+    float perf_log_accum_sec = 0.0f;
+    double perf_cpu_accum_ms = 0.0;
+    double perf_swap_accum_ms = 0.0;
+    uint32_t perf_frame_count = 0;
+    auto swap_and_log_android_perf = [&](MatchPhase phase, Uint64 frame_start_counter) noexcept {
+        const Uint64 pre_swap_counter = SDL_GetPerformanceCounter();
+        SDL_GL_SwapWindow(window_);
+        const Uint64 post_swap_counter = SDL_GetPerformanceCounter();
+        const double cpu_ms = static_cast<double>(pre_swap_counter - frame_start_counter) * 1000.0 / perf_freq;
+        const double swap_ms = static_cast<double>(post_swap_counter - pre_swap_counter) * 1000.0 / perf_freq;
+        perf_cpu_accum_ms += cpu_ms;
+        perf_swap_accum_ms += swap_ms;
+        ++perf_frame_count;
+        if (perf_log_accum_sec >= 1.0f && perf_frame_count > 0) {
+            const double inv_n = 1.0 / static_cast<double>(perf_frame_count);
+            SDL_Log("[vroomGL-Perf] phase=%d res=%.2f fps=%.1f ms=%.2f cpu=%.2f swap=%.2f draws=%u",
+                    static_cast<int>(phase),
+                    settings_.resolution_scale,
+                    fps_smooth_,
+                    frame_ms_smooth_,
+                    perf_cpu_accum_ms * inv_n,
+                    perf_swap_accum_ms * inv_n,
+                    static_cast<unsigned>(renderer_.LastFrameTelemetry().draw_calls));
+            perf_log_accum_sec = (perf_log_accum_sec >= 2.0f) ? 0.0f : (perf_log_accum_sec - 1.0f);
+            perf_cpu_accum_ms = 0.0;
+            perf_swap_accum_ms = 0.0;
+            perf_frame_count = 0;
+        }
+    };
+#endif
 
     while (running_) {
         const Uint64 now_counter = SDL_GetPerformanceCounter();
@@ -761,6 +847,9 @@ int Application::Run() {
         const float inst_fps = (frame_dt_f > 1e-5f) ? (1.0f / frame_dt_f) : 60.0f;
         frame_ms_smooth_ = frame_ms_smooth_ * 0.92f + inst_ms * 0.08f;
         fps_smooth_ = fps_smooth_ * 0.92f + inst_fps * 0.08f;
+#if defined(__ANDROID__)
+        perf_log_accum_sec += frame_dt_f;
+#endif
 
         // 1. Poll SDL events
         if (suppress_motion_frames_ > 0) {
@@ -800,6 +889,9 @@ int Application::Run() {
                     win_w_ = std::max(1, ev.window.data1);
                     win_h_ = std::max(1, ev.window.data2);
                     renderer_.Resize(win_w_, win_h_, settings_.resolution_scale);
+#if defined(__ANDROID__)
+                    input_.SetTouchWindowSize(win_w_, win_h_);
+#endif
                 } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
                            ev.window.event == SDL_WINDOWEVENT_MINIMIZED ||
                            ev.window.event == SDL_WINDOWEVENT_HIDDEN) {
@@ -1441,7 +1533,11 @@ int Application::Run() {
             }
 
             UpdateCursorLock();
+#if defined(__ANDROID__)
+            swap_and_log_android_perf(match_state.phase, now_counter);
+#else
             SDL_GL_SwapWindow(window_);
+#endif
             continue;
         }
 
@@ -1758,6 +1854,25 @@ int Application::Run() {
         const MenuAction menu_act = menu_hud_.UpdateAndDrawMenu(
             font_, win_w_, win_h_, input_, settings_, active_cfg,
             match_state, &renderer_.Decals(), frame_dt_f, &audio_, &season_, &lan_);
+#if defined(__ANDROID__)
+        input_.SetTouchWindowSize(win_w_, win_h_);
+        const bool p1_needs_touch =
+            is_lan_client_view ? !input_.HasController()
+                               : (active_players >= 2u
+                                      ? (input_.ConnectedControllerCount() < static_cast<int>(active_players))
+                                      : !input_.HasController());
+        const bool show_touch_controls =
+            !menu_hud_.IsMenuOpen() &&
+            !menu_hud_.IsLoading() &&
+            match_state.phase != MatchPhase::MainMenu &&
+            match_state.phase != MatchPhase::MatchOver &&
+            p1_needs_touch;
+        input_.SetTouchControlsEnabled(show_touch_controls);
+        if (show_touch_controls) {
+            menu_hud_.DrawTouchControls(font_, win_w_, win_h_, input_.GetTouchOverlayState(),
+                                        cameras_[0].IsBallCam());
+        }
+#endif
         if (menu_hud_.IsLoading()) {
             menu_hud_.DrawLoadingScreen(font_, win_w_, win_h_, frame_dt_f);
         }
@@ -1911,7 +2026,11 @@ int Application::Run() {
         }
 
         UpdateCursorLock();
+#if defined(__ANDROID__)
+        swap_and_log_android_perf(match_state.phase, now_counter);
+#else
         SDL_GL_SwapWindow(window_);
+#endif
     }
 
     SaveSettingsToDisk();

@@ -131,7 +131,12 @@ bool SynthAudio::Initialize(float master_volume) noexcept {
     desired.freq = SAMPLE_RATE;
     desired.format = AUDIO_F32SYS;
     desired.channels = CHANNELS;
+#if defined(__ANDROID__)
+    // Larger buffer avoids OpenSL ES underruns/restarts on low-end mobile CPUs.
+    desired.samples = 2048;
+#else
     desired.samples = 512;
+#endif
     desired.callback = &SynthAudio::AudioCallback;
     desired.userdata = this;
 

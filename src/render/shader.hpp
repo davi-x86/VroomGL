@@ -3,8 +3,9 @@
 #include "render/gl_loader.hpp"
 #include "math/vec3.hpp"
 
+#include <array>
+#include <cstdint>
 #include <string>
-#include <unordered_map>
 
 namespace rl {
 
@@ -36,10 +37,19 @@ public:
     void SetMat4(const char* name, const float* col_major_16) const;
 
 private:
-    GLint GetUniformLoc(const char* name) const;
+    static constexpr size_t kUniformCacheCapacity = 64;
+    struct UniformEntry {
+        uint64_t hash = 0;
+        GLint loc = -1;
+        uint8_t len = 0;
+        char name[32]{};
+    };
+
+    GLint GetUniformLoc(const char* name) const noexcept;
+    void ClearUniformCache() noexcept;
 
     GLuint program_ = 0;
-    mutable std::unordered_map<std::string, GLint> uniform_cache_;
+    mutable std::array<UniformEntry, kUniformCacheCapacity> uniform_cache_{};
 };
 
 } // namespace rl

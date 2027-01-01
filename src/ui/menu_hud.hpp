@@ -193,6 +193,13 @@ public:
                  float time_sec = 0.0f,
                  bool draw_local_car_hud = true);
 
+#if defined(__ANDROID__)
+    void DrawTouchControls(BitmapFont& font,
+                           int win_w, int win_h,
+                           const InputManager::TouchOverlayState& ts,
+                           bool ball_cam_active) noexcept;
+#endif
+
     static const char* CarDisplayName(const MatchState& match, int8_t car_id) noexcept;
     static std::vector<ScoreboardRow> BuildScoreboardRows(const PhysicsSnapshot& snap,
                                                           const MatchState& match);

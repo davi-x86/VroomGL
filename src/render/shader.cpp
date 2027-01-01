@@ -1,11 +1,36 @@
 #include "render/shader.hpp"
 
 #include <cstdio>
-#include <utility>
+#include <cstring>
 
 namespace rl {
 
 namespace {
+#if defined(__ANDROID__)
+std::string AdaptGlslForEs3(GLenum /*stage*/, const char* src) {
+    std::string s = src ? src : "";
+    // Strict GLSL ES 3.0 (Mali / PowerVR / Xclipse) requires #version 300 es on line 1 with no leading newline.
+    const size_t first_non_ws = s.find_first_not_of(" \t\r\n");
+    if (first_non_ws != std::string::npos && first_non_ws > 0) {
+        s.erase(0, first_non_ws);
+    }
+    const std::string tag = "#version 330 core";
+    const size_t pos = s.find(tag);
+    if (pos != std::string::npos) {
+        const bool explicit_precision = (s.find("// RL_EXPLICIT_PRECISION", pos + tag.size()) != std::string::npos);
+        if (explicit_precision) {
+            s.replace(pos, tag.size(), "#version 300 es\n");
+        } else {
+            // Safe fallback: use highp on ES 3.0 because arena world_pos reaches +-10,000 units,
+            // which overflows mediump float (max ~16,384) on Adreno 3xx/Mali and turns geometry black.
+            s.replace(pos, tag.size(),
+                      "#version 300 es\nprecision highp float;\nprecision highp int;\n");
+        }
+    }
+    return s;
+}
+#endif
+
 GLuint CompileStage(GLenum stage, const char* src, std::string* out_error) {
     GLuint shader = gl::CreateShader(stage);
     if (!shader) {
@@ -14,7 +39,13 @@ GLuint CompileStage(GLenum stage, const char* src, std::string* out_error) {
         }
         return 0;
     }
+#if defined(__ANDROID__)
+    const std::string es_src = AdaptGlslForEs3(stage, src);
+    const char* ptr = es_src.c_str();
+    gl::ShaderSource(shader, 1, &ptr, nullptr);
+#else
     gl::ShaderSource(shader, 1, &src, nullptr);
+#endif
     gl::CompileShader(shader);
 
     GLint status = GL_FALSE;
@@ -30,6 +61,10 @@ GLuint CompileStage(GLenum stage, const char* src, std::string* out_error) {
             *out_error = std::string(stage == GL_VERTEX_SHADER ? "Vertex" : "Fragment") +
                          " shader compile failed: " + log;
         }
+#if defined(__ANDROID__)
+        SDL_Log("[Shader] %s compile failed: %s",
+                stage == GL_VERTEX_SHADER ? "Vertex" : "Fragment", log.c_str());
+#endif
         gl::DeleteShader(shader);
         return 0;
     }
@@ -42,16 +77,18 @@ Shader::~Shader() {
 }
 
 Shader::Shader(Shader&& other) noexcept
-    : program_(other.program_), uniform_cache_(std::move(other.uniform_cache_)) {
+    : program_(other.program_), uniform_cache_(other.uniform_cache_) {
     other.program_ = 0;
+    other.ClearUniformCache();
 }
 
 Shader& Shader::operator=(Shader&& other) noexcept {
     if (this != &other) {
         Destroy();
         program_ = other.program_;
-        uniform_cache_ = std::move(other.uniform_cache_);
+        uniform_cache_ = other.uniform_cache_;
         other.program_ = 0;
+        other.ClearUniformCache();
     }
     return *this;
 }
@@ -104,12 +141,15 @@ bool Shader::CompileFromSource(const char* vert_src, const char* frag_src, std::
         if (out_error) {
             *out_error = "Program link failed: " + log;
         }
+#if defined(__ANDROID__)
+        SDL_Log("[Shader] Program link failed: %s", log.c_str());
+#endif
         gl::DeleteProgram(prog);
         return false;
     }
 
     program_ = prog;
-    uniform_cache_.clear();
+    ClearUniformCache();
     return true;
 }
 
@@ -118,7 +158,11 @@ void Shader::Destroy() noexcept {
         gl::DeleteProgram(program_);
     }
     program_ = 0;
-    uniform_cache_.clear();
+    ClearUniformCache();
+}
+
+void Shader::ClearUniformCache() noexcept {
+    uniform_cache_.fill(UniformEntry{});
 }
 
 void Shader::Use() const noexcept {
@@ -127,17 +171,43 @@ void Shader::Use() const noexcept {
     }
 }
 
-GLint Shader::GetUniformLoc(const char* name) const {
-    if (program_ == 0 || !name) {
+GLint Shader::GetUniformLoc(const char* name) const noexcept {
+    if (program_ == 0 || !name || name[0] == '\0') {
         return -1;
     }
-    auto it = uniform_cache_.find(name);
-    if (it != uniform_cache_.end()) {
-        return it->second;
+
+    uint64_t hash = 14695981039346656037ULL;
+    size_t len = 0;
+    while (name[len] != '\0') {
+        hash ^= static_cast<unsigned char>(name[len]);
+        hash *= 1099511628211ULL;
+        ++len;
     }
-    GLint loc = gl::GetUniformLocation(program_, name);
-    uniform_cache_.emplace(name, loc);
-    return loc;
+
+    if (len > sizeof(UniformEntry::name)) {
+        return gl::GetUniformLocation(program_, name);
+    }
+
+    const size_t mask = kUniformCacheCapacity - 1;
+    size_t idx = static_cast<size_t>(hash) & mask;
+    for (size_t probe = 0; probe < kUniformCacheCapacity; ++probe) {
+        UniformEntry& entry = uniform_cache_[idx];
+        if (entry.len == 0) {
+            const GLint loc = gl::GetUniformLocation(program_, name);
+            entry.hash = hash;
+            entry.loc = loc;
+            entry.len = static_cast<uint8_t>(len);
+            std::memcpy(entry.name, name, len);
+            return loc;
+        }
+        if (entry.hash == hash && entry.len == len &&
+            std::memcmp(entry.name, name, len) == 0) {
+            return entry.loc;
+        }
+        idx = (idx + 1) & mask;
+    }
+
+    return gl::GetUniformLocation(program_, name);
 }
 
 void Shader::SetInt(const char* name, int value) const {
