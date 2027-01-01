@@ -185,7 +185,7 @@ bool GxRenderer::Initialize() noexcept {
     const MeshData octane = mesh_gen::GenerateOctaneCar();
     bool ok = true;
     ok = ok && CompileDisplayList(mesh_gen::GenerateArenaFloor(), arena_floor_dl_, {1.0f, 1.0f, 1.0f}, 255);
-    ok = ok && CompileDisplayList(mesh_gen::GenerateArenaWalls(), arena_walls_dl_, {0.88f, 0.94f, 1.0f}, 145);
+    ok = ok && CompileDisplayList(mesh_gen::GenerateArenaWalls(), arena_walls_dl_, {0.82f, 0.90f, 0.98f}, 255);
     ok = ok && CompileDisplayList(octane, car_blue_dl_, {0.14f, 0.56f, 1.0f}, 255);
     ok = ok && CompileDisplayList(octane, car_orange_dl_, {1.0f, 0.44f, 0.10f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateWheel(15.5f, 12.0f, 12), wheel_dl_, {1.0f, 1.0f, 1.0f}, 255);
@@ -317,6 +317,23 @@ void GxRenderer::DrawFlatQuad2D(float x, float y, float w, float h, u8 r, u8 g, 
 
 void GxRenderer::DrawText2D(float x, float y, float scale, const char* text, u8 r, u8 g, u8 b, u8 a) noexcept {
     if (!text) return;
+    // Count lit pixels so the entire string renders in ONE batched GX_Begin(GX_QUADS) draw call!
+    u32 total_quads = 0;
+    for (const char* p = text; *p; ++p) {
+        if (const u8* rows = LookupGlyph(*p)) {
+            for (int ry = 0; ry < 7; ++ry) {
+                const u8 bits = rows[ry];
+                for (int rx = 0; rx < 5; ++rx) {
+                    if (bits & (0x10u >> rx)) {
+                        ++total_quads;
+                    }
+                }
+            }
+        }
+    }
+    if (total_quads == 0) return;
+
+    GX_Begin(GX_QUADS, GX_VTXFMT1, static_cast<u16>(total_quads * 4u));
     float cx = x;
     for (const char* p = text; *p; ++p) {
         if (*p == ' ') {
@@ -326,15 +343,21 @@ void GxRenderer::DrawText2D(float x, float y, float scale, const char* text, u8 
         if (const u8* rows = LookupGlyph(*p)) {
             for (int ry = 0; ry < 7; ++ry) {
                 const u8 bits = rows[ry];
+                const float py = y + ry * scale;
                 for (int rx = 0; rx < 5; ++rx) {
                     if (bits & (0x10u >> rx)) {
-                        DrawFlatQuad2D(cx + rx * scale, y + ry * scale, scale, scale, r, g, b, a);
+                        const float px = cx + rx * scale;
+                        GX_Position3f32(px,         py,         0.0f); GX_Color4u8(r, g, b, a);
+                        GX_Position3f32(px + scale, py,         0.0f); GX_Color4u8(r, g, b, a);
+                        GX_Position3f32(px + scale, py + scale, 0.0f); GX_Color4u8(r, g, b, a);
+                        GX_Position3f32(px,         py + scale, 0.0f); GX_Color4u8(r, g, b, a);
                     }
                 }
             }
         }
         cx += 6.0f * scale;
     }
+    GX_End();
 }
 
 void GxRenderer::DrawTextCentered2D(float cx, float y, float scale, const char* text, u8 r, u8 g, u8 b, u8 a) noexcept {
@@ -515,6 +538,9 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
     // 2. Opaque 3D Objects (CCW front -> GX_CULL_FRONT in Wii GX)
     GX_SetCullMode(GX_CULL_FRONT);
 
+    // 2a0. Arena Walls (opaque + culled from outside = zero alpha overdraw when looking up!)
+    DrawMesh(arena_walls_dl_, view, normal_id);
+
     // 2a. Boost Pads
     for (const auto& pad : pads) {
         const float r = pad.is_large ? 76.0f : 48.0f;
@@ -615,9 +641,6 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         ComputeNormalMtx(smv, snm);
         DrawMesh(shadow_disc_dl_, smv, snm);
     }
-
-    GX_SetCullMode(GX_CULL_FRONT);
-    DrawMesh(arena_walls_dl_, view, normal_id);
 
     // 4. 2D Orthographic GX HUD (Scoreboard, Clock, Phase Banners, Boost)
     DrawHud(snap, match, human_car_id, cam.IsBallCam(), mode_label);

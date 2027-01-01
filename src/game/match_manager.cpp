@@ -732,7 +732,17 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
         return;
     }
 
+#if defined(GEKKO)
+    // On Nintendo Wii (729 MHz PowerPC 750), refresh 1.25s ball prediction at 30 Hz
+    // (or immediately after any ball touch) instead of 360 steps @ 120 Hz (10x faster!).
+    if ((state_.tick_count & 3u) == 0u ||
+        last_step_events_.num_ball_touches > 0u ||
+        predictor_.GetPrediction().count == 0) {
+        predictor_.Update(world_, state_.heatseeker, 150);
+    }
+#else
     predictor_.Update(world_, state_.heatseeker);
+#endif
     const BallPrediction& pred = predictor_.GetPrediction();
 
     const uint8_t num_cars = world_.NumCars();
