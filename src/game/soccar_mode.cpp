@@ -1,8 +1,10 @@
 #include "game/soccar_mode.hpp"
 
+#include "physics/ball_physics.hpp"
 #include "physics/physics_world.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace rl {
 
@@ -34,14 +36,36 @@ void SoccarMode::OnKickoffStarted() noexcept {
     frames_since_kickoff_ = 0;
 }
 
+bool SoccarMode::FinishReplayOrRegulationEnd(MatchState& state) noexcept {
+    if (state.is_overtime) {
+        state.phase = MatchPhase::MatchOver;
+        state.phase_timer = 0.0f;
+        return false;
+    }
+    if (state.time_remaining <= 0.0f) {
+        if (state.blue_score == state.orange_score) {
+            state.is_overtime = true;
+            state.time_remaining = 0.0f;
+            state.phase = MatchPhase::OvertimeCountdown;
+            state.phase_timer = kKickoffCountdownSec;
+            return true;
+        }
+        state.phase = MatchPhase::MatchOver;
+        state.phase_timer = 0.0f;
+        return false;
+    }
+    state.phase = MatchPhase::KickoffCountdown;
+    state.phase_timer = kKickoffCountdownSec;
+    return true;
+}
+
 bool SoccarMode::SkipReplay(MatchState& state) noexcept {
     if (state.phase != MatchPhase::ReplayPlayback) {
         return false;
     }
     replay_cursor_ = replay_end_;
     state.replay_skip_votes_mask = 0;
-    state.phase = MatchPhase::KickoffCountdown;
-    state.phase_timer = kKickoffCountdownSec;
+    (void)FinishReplayOrRegulationEnd(state);
     return true;
 }
 
@@ -74,7 +98,8 @@ void SoccarMode::BeginReplayOrFinish(MatchState& state, const PhysicsWorld& worl
         }
         if (!found_exploded_edge) {
             for (int32_t i = buffered - 1; i > earliest; --i) {
-                if (std::fabs(buf.GetFrame(i).ball.pos.y) <= cfg::ARENA_EXTENT_Y + cfg::BALL_RADIUS) {
+                const BallState& fb = buf.GetFrame(i).ball;
+                if (std::fabs(fb.pos.y) <= cfg::ARENA_EXTENT_Y + EffectiveBallRadius(fb)) {
                     goal_idx = i;
                     break;
                 }
@@ -154,8 +179,7 @@ void SoccarMode::BeginReplayOrFinish(MatchState& state, const PhysicsWorld& worl
         state.phase_timer = static_cast<float>(window) * cfg::DT;
         state.replay_duration_sec = state.phase_timer;
     } else {
-        state.phase = MatchPhase::KickoffCountdown;
-        state.phase_timer = kKickoffCountdownSec;
+        (void)FinishReplayOrRegulationEnd(state);
     }
 }
 
@@ -205,7 +229,7 @@ SoccarStepResult SoccarMode::Update(
 
             if (!state.is_overtime && state.time_remaining <= 0.0f) {
                 const BallState& ball = world.GetBall();
-                if (ball.pos.z <= cfg::BALL_RADIUS + 4.0f) {
+                if (ball.pos.z <= EffectiveBallRadius(ball) + 4.0f) {
                     if (state.blue_score == state.orange_score) {
                         state.is_overtime = true;
                         state.time_remaining = 0.0f;
@@ -227,7 +251,8 @@ SoccarStepResult SoccarMode::Update(
             if (state.phase_timer <= 1e-5f) {
                 state.phase_timer = 0.0f;
                 BeginReplayOrFinish(state, world);
-                if (state.phase == MatchPhase::KickoffCountdown) {
+                if (state.phase == MatchPhase::KickoffCountdown ||
+                    state.phase == MatchPhase::OvertimeCountdown) {
                     result.request_kickoff_reset = true;
                 }
             }
@@ -240,9 +265,7 @@ SoccarStepResult SoccarMode::Update(
                 state.phase_timer =
                     static_cast<float>(replay_end_ - replay_cursor_) * cfg::DT;
             } else {
-                state.phase = MatchPhase::KickoffCountdown;
-                state.phase_timer = kKickoffCountdownSec;
-                result.request_kickoff_reset = true;
+                result.request_kickoff_reset = FinishReplayOrRegulationEnd(state);
             }
             return result;
         }
