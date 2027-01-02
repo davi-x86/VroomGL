@@ -61,7 +61,7 @@ private:
     bool CompileDisplayList(const MeshData& mesh, GxDisplayListMesh& out,
                             const Vec3& tint = {1.0f, 1.0f, 1.0f},
                             u8 alpha = 255) noexcept;
-    void SetupLighting(const Mtx view_mtx) noexcept;
+    void SetupLighting(const Mtx view_mtx, const PhysicsSnapshot& snap, bool hide_ball) noexcept;
     void SetTevTint(u8 r, u8 g, u8 b, u8 a = 255) noexcept;
     void ResetTevTint() noexcept;
     void DrawMesh(const GxDisplayListMesh& dl, const Mtx model_view, const Mtx normal_mtx) noexcept;
@@ -116,7 +116,8 @@ private:
     void SpawnParticle(const Vec3& pos, const Vec3& vel, float size, float life, u8 r, u8 g, u8 b) noexcept;
     float NextRand01() noexcept;
     void UpdateParticles(float dt) noexcept;
-    void RenderParticles(const Camera& cam, const Mtx view) noexcept;
+    void RenderParticles(const Camera& cam, const Mtx view,
+                         const PhysicsSnapshot& snap, bool hide_ball, float time_sec) noexcept;
 
     std::array<float, cfg::MAX_CARS> wheel_spin_{};
     float last_time_ = 0.0f;

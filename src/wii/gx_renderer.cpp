@@ -159,6 +159,17 @@ const char* MenuBotDiffName(BotDifficulty d) noexcept {
     }
 }
 
+Vec3 HeatseekerNeonColor(const HeatseekerState& hs) noexcept {
+    if (!hs.is_seeking) {
+        return Vec3{0.98f, 0.99f, 1.00f}; // Pure neon white before first touch
+    }
+    const Vec3 team_col = (hs.target_team == Team::Orange)
+                              ? Vec3{0.18f, 0.86f, 1.00f}
+                              : Vec3{1.00f, 0.46f, 0.10f};
+    const float k = std::clamp(hs.intensity, 0.0f, 1.0f);
+    return Vec3::Lerp(team_col, Vec3{1.00f, 0.14f, 0.80f}, k);
+}
+
 Quat OrientAlong(const Vec3& dir) noexcept {
     const Vec3 fwd = dir.NormalizedSafe(Vec3::UnitX());
     const Vec3 ref_up = (std::fabs(fwd.z) < 0.92f) ? Vec3::UnitZ() : Vec3::UnitY();
@@ -364,7 +375,7 @@ bool GxRenderer::CompileDisplayList(const MeshData& mesh, GxDisplayListMesh& out
     return true;
 }
 
-void GxRenderer::SetupLighting(const Mtx view_mtx) noexcept {
+void GxRenderer::SetupLighting(const Mtx view_mtx, const PhysicsSnapshot& snap, bool hide_ball) noexcept {
     GXLightObj l0;
     guVector ldir0{0.32f, 0.24f, 0.92f};
     guVecNormalize(&ldir0);
@@ -387,10 +398,28 @@ void GxRenderer::SetupLighting(const Mtx view_mtx) noexcept {
     GX_InitLightDistAttn(&l1, 0.0f, 1.0f, GX_DA_OFF);
     GX_LoadLightObj(&l1, GX_LIGHT1);
 
+    u8 light_mask = GX_LIGHT0 | GX_LIGHT1;
+    if (snap.heatseeker.active && !hide_ball) {
+        // Real Wii GX hardware point light emitted by the Heatseeker neon ball!
+        GXLightObj l2;
+        guVector bpos{snap.ball.pos.x, snap.ball.pos.y, snap.ball.pos.z};
+        guVector vpos{};
+        guVecMultiply(const_cast<f32(*)[4]>(view_mtx), &bpos, &vpos);
+        const Vec3 nc = HeatseekerNeonColor(snap.heatseeker);
+        const float k = snap.heatseeker.is_seeking ? std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f) : 0.0f;
+        const float str = snap.heatseeker.is_seeking ? (0.85f + 0.15f * k) : 0.72f;
+        GX_InitLightPos(&l2, vpos.x, vpos.y, vpos.z);
+        GX_InitLightColor(&l2, GXColor{FloatToU8(nc.x * str), FloatToU8(nc.y * str), FloatToU8(nc.z * str), 255});
+        GX_InitLightSpot(&l2, 0.0f, GX_SP_OFF);
+        GX_InitLightDistAttn(&l2, 1050.0f + 450.0f * k, 0.38f, GX_DA_MEDIUM);
+        GX_LoadLightObj(&l2, GX_LIGHT2);
+        light_mask |= GX_LIGHT2;
+    }
+
     GX_SetChanAmbColor(GX_COLOR0A0, GXColor{115, 124, 142, 255});
     GX_SetChanMatColor(GX_COLOR0A0, GXColor{255, 255, 255, 255});
     GX_SetChanCtrl(GX_COLOR0, GX_ENABLE, GX_SRC_REG, GX_SRC_VTX,
-                   GX_LIGHT0 | GX_LIGHT1, GX_DF_CLAMP, GX_AF_NONE);
+                   light_mask, GX_DF_CLAMP, GX_AF_NONE);
     GX_SetChanCtrl(GX_ALPHA0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX,
                    0, GX_DF_NONE, GX_AF_NONE);
 }
@@ -728,16 +757,14 @@ void GxRenderer::EmitCarEffects(const PhysicsSnapshot& snap, const MatchState& m
         }
     }
 
-    // Heatseeker homing ball trail (color escalates from Cyan/Orange -> Hot Magenta!)
+    // Heatseeker homing ball trail (only after first touch when seeking is engaged!)
     const bool hide_ball =
         (match.phase == MatchPhase::GoalScored) ||
         (match.phase == MatchPhase::ReplayPlayback && snap.ball.is_exploded);
-    if (!hide_ball && snap.heatseeker.active && snap.ball.vel.LengthSq() > 400.0f * 400.0f) {
+    if (!hide_ball && snap.heatseeker.active && snap.heatseeker.is_seeking &&
+        snap.ball.vel.LengthSq() > 400.0f * 400.0f) {
         const float k = std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f);
-        const Vec3 cool = (snap.heatseeker.target_team == Team::Orange)
-                              ? Vec3{0.28f, 0.88f, 1.0f}
-                              : Vec3{1.0f, 0.55f, 0.18f};
-        const Vec3 col = Vec3::Lerp(cool, Vec3{1.0f, 0.18f, 0.72f}, k);
+        const Vec3 col = HeatseekerNeonColor(snap.heatseeker);
         const Vec3 dir = snap.ball.vel.NormalizedSafe(Vec3::UnitY());
         const int count = (k > 0.45f) ? 2 : 1;
         for (int c = 0; c < count; ++c) {
@@ -763,8 +790,10 @@ void GxRenderer::UpdateParticles(float dt) noexcept {
     }
 }
 
-void GxRenderer::RenderParticles(const Camera& cam, const Mtx view) noexcept {
-    u32 active_n = 0;
+void GxRenderer::RenderParticles(const Camera& cam, const Mtx view,
+                                 const PhysicsSnapshot& snap, bool hide_ball, float time_sec) noexcept {
+    const bool draw_hs_halo = (!hide_ball && snap.heatseeker.active && !snap.ball.is_frozen);
+    u32 active_n = draw_hs_halo ? 1u : 0u;
     for (const auto& p : particles_) {
         if (p.active) ++active_n;
     }
@@ -780,12 +809,34 @@ void GxRenderer::RenderParticles(const Camera& cam, const Mtx view) noexcept {
     GX_SetCullMode(GX_CULL_NONE);
     GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_ONE, GX_LO_CLEAR);
     GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+    ResetTevTint();
 
     GX_ClearVtxDesc();
     GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
     GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
 
     GX_Begin(GX_QUADS, GX_VTXFMT1, static_cast<u16>(active_n * 4u));
+    if (draw_hs_halo) {
+        const float k = snap.heatseeker.is_seeking ? std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f) : 0.0f;
+        const Vec3 nc = HeatseekerNeonColor(snap.heatseeker);
+        const float pulse = 1.0f + 0.06f * std::sin(time_sec * (8.0f + 12.0f * k));
+        const float hs = (138.0f + 38.0f * k) * pulse;
+        const u8 ha = static_cast<u8>(snap.heatseeker.is_seeking ? (95 + static_cast<int>(65.0f * k)) : 80);
+        const u8 hr = FloatToU8(nc.x);
+        const u8 hg = FloatToU8(nc.y);
+        const u8 hb = FloatToU8(nc.z);
+        const Vec3 center = snap.ball.pos - fwd * (cfg::BALL_RADIUS * 0.35f);
+        const Vec3 rx = right * hs;
+        const Vec3 uy = up * hs;
+        const Vec3 v0 = center - rx - uy;
+        const Vec3 v1 = center + rx - uy;
+        const Vec3 v2 = center + rx + uy;
+        const Vec3 v3 = center - rx + uy;
+        GX_Position3f32(v0.x, v0.y, v0.z); GX_Color4u8(hr, hg, hb, ha);
+        GX_Position3f32(v1.x, v1.y, v1.z); GX_Color4u8(hr, hg, hb, ha);
+        GX_Position3f32(v2.x, v2.y, v2.z); GX_Color4u8(hr, hg, hb, ha);
+        GX_Position3f32(v3.x, v3.y, v3.z); GX_Color4u8(hr, hg, hb, ha);
+    }
     for (const auto& p : particles_) {
         if (!p.active) continue;
         const float frac = std::clamp(p.life / p.max_life, 0.0f, 1.0f);
@@ -865,12 +916,9 @@ void GxRenderer::DrawHud(const PhysicsSnapshot& snap, const MatchState& match,
         const f32 hs_x = (w - hs_w) * 0.5f;
         const f32 hs_y = sb_y + sb_h + 4.0f;
         DrawFlatQuad2D(hs_x, hs_y, hs_w, 20.0f, 10, 16, 28, 205);
-        const float k = std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f);
-        const Vec3 cool = (snap.heatseeker.target_team == Team::Orange)
-                              ? Vec3{0.25f, 0.85f, 1.0f}
-                              : Vec3{1.0f, 0.55f, 0.18f};
-        const Vec3 col = Vec3::Lerp(cool, Vec3{1.0f, 0.18f, 0.72f}, k);
-        if (snap.heatseeker.active) {
+        if (snap.heatseeker.active && snap.heatseeker.is_seeking) {
+            const float k = std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f);
+            const Vec3 col = HeatseekerNeonColor(snap.heatseeker);
             DrawFlatQuad2D(hs_x + 4.0f, hs_y + 14.0f, (hs_w - 8.0f) * std::max(0.12f, k), 4.0f,
                            FloatToU8(col.x), FloatToU8(col.y), FloatToU8(col.z), 240);
             const int kmh = static_cast<int>(std::round(snap.ball.vel.Length() * 0.036f));
@@ -878,7 +926,7 @@ void GxRenderer::DrawHud(const PhysicsSnapshot& snap, const MatchState& match,
             DrawTextCentered2D(w * 0.5f, hs_y + 3.0f, 1.35f, buf,
                                FloatToU8(col.x), FloatToU8(col.y), FloatToU8(col.z));
         } else {
-            DrawTextCentered2D(w * 0.5f, hs_y + 5.0f, 1.35f, "TOUCH TO SEEK", 185, 225, 255);
+            DrawTextCentered2D(w * 0.5f, hs_y + 5.0f, 1.35f, "TOUCH TO SEEK", 240, 248, 255);
         }
     }
 
@@ -1197,7 +1245,11 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
     GX_SetAlphaUpdate(GX_TRUE);
     GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
 
-    SetupLighting(view);
+    const bool hide_ball =
+        (match.phase == MatchPhase::GoalScored) ||
+        (match.phase == MatchPhase::ReplayPlayback && snap.ball.is_exploded);
+
+    SetupLighting(view, snap, hide_ball);
 
     // 1. Arena Floor
     GX_SetCullMode(GX_CULL_NONE);
@@ -1229,10 +1281,7 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         }
     }
 
-    // 2b. Ball (normal / Beach Ball + TEV hardware tint for Freeze / Heatseeker!)
-    const bool hide_ball =
-        (match.phase == MatchPhase::GoalScored) ||
-        (match.phase == MatchPhase::ReplayPlayback && snap.ball.is_exploded);
+    // 2b. Ball (normal / Beach Ball + TEV hardware neon tint for Freeze / Heatseeker!)
     if (!hide_ball) {
         const Mat4 bm4 = Mat4::FromTransform(snap.ball.pos, snap.ball.orient);
         Mtx bmodel{}, bmv{};
@@ -1240,22 +1289,25 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         guMtxConcat(view, bmodel, bmv);
 
         bool tinted = false;
+        bool neon_lit = false;
         if (snap.ball.is_frozen) {
             SetTevTint(145, 232, 255, 255);
             tinted = true;
         } else if (snap.heatseeker.active) {
-            const float k = std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f);
-            const Vec3 cool = (snap.heatseeker.target_team == Team::Orange)
-                                  ? Vec3{0.35f, 0.88f, 1.0f}
-                                  : Vec3{1.0f, 0.56f, 0.20f};
-            const Vec3 col = Vec3::Lerp(cool, Vec3{1.0f, 0.22f, 0.72f}, k);
+            const Vec3 col = HeatseekerNeonColor(snap.heatseeker);
+            // Boost ambient to glowing neon so ball radiates brightly on all sides!
+            GX_SetChanAmbColor(GX_COLOR0A0, GXColor{235, 240, 250, 255});
             SetTevTint(FloatToU8(col.x), FloatToU8(col.y), FloatToU8(col.z), 255);
             tinted = true;
+            neon_lit = true;
         }
 
         DrawMesh(snap.ball.is_beach_ball ? beach_ball_dl_ : ball_dl_, bmv, bmv);
         if (tinted) {
             ResetTevTint();
+        }
+        if (neon_lit) {
+            GX_SetChanAmbColor(GX_COLOR0A0, GXColor{115, 124, 142, 255});
         }
 
         // Freeze 3D crystalline ice-shard cage around the ball
@@ -1355,11 +1407,7 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         guMtxConcat(view, rmodel, rmv);
 
         if (snap.heatseeker.active) {
-            const float k = std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f);
-            const Vec3 cool = (snap.heatseeker.target_team == Team::Orange)
-                                  ? Vec3{0.32f, 0.90f, 1.0f}
-                                  : Vec3{1.0f, 0.56f, 0.20f};
-            const Vec3 col = Vec3::Lerp(cool, Vec3{1.0f, 0.22f, 0.72f}, k);
+            const Vec3 col = HeatseekerNeonColor(snap.heatseeker);
             SetTevTint(FloatToU8(col.x), FloatToU8(col.y), FloatToU8(col.z), 235);
         } else if (snap.ball.is_beach_ball) {
             SetTevTint(255, 220, 64, 235);
@@ -1393,11 +1441,11 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         GX_CallDispList(shadow_disc_dl_.list_buf, shadow_disc_dl_.list_size);
     }
 
-    // 3b. Additive 3D Billboard Particles (boost flames, Heatseeker trail, ball sparks, goal/demo explosions)
+    // 3b. Additive 3D Billboard Particles + Heatseeker Neon Ball Halo
     if (!paused) {
         UpdateParticles(dt);
     }
-    RenderParticles(cam, view);
+    RenderParticles(cam, view, snap, hide_ball, time_sec);
 
     // 4. 2D Orthographic GX HUD & Menu Overlays
     if (menu.screen != WiiMenuScreen::MainMenu) {
