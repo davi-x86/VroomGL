@@ -2,6 +2,11 @@
 
 Checklist oficial do port nativo de Nintendo Wii (`port/vroomgx` — 100% `libogc`, zero SDL, zero telemetria).
 
+> **Diretriz Visual Global dos Ports:** Todo port de console deve ter **cara de jogo comercial oficial da sua geração**, explorando o hardware nativo ao máximo (sem visual "pelado" ou genérico):
+> - **Wii (GX/TEV):** visual comercial de Wii/era PS2-Y2K — UI glossy 4:3 CRT-safe, Miis/Licenças, iluminação especular em hardware (`GX_AF_SPEC`), texturas procedurais no gramado/estádio, TEV multi-estágio (reflexo metálico/rim nos carros) e luzes dinâmicas (`GX_LIGHT0..7`).
+> - **Geração 7+ (ex.: Xbox 360 / WinXP):** shaders completos (HLSL/GLSL), shadow mapping real, specular/rim/pearlescent, bloom/pós-processamento, decais e estádios completos.
+> - **Retrô (PS2 / N64):** estética fiel e caprichada de lançamento comercial de cada console.
+
 ## 1. Interface & Menu (4:3 / Estilo Y2K & PS2)
 - [ ] **Main Menu no `gx_renderer` (640×480, 4:3)**
   - [ ] Fundo ao vivo com câmera orbitando o carro na arena (ou partida bot vs. bot ao fundo)
@@ -44,7 +49,16 @@ Checklist oficial do port nativo de Nintendo Wii (`port/vroomgx` — 100% `libog
 - [x] **Heatseeker e Rumble no Wii** *(concluído na Fase 4 — ferramentas 3D + replays + HUD + `GX_LIGHT2` neon + Beach Ball)*
 - [ ] **Split-Screen até 4 jogadores** (suporte simultâneo a controles de GameCube e Wiimote)
 
-## 6. Empacotamento & Distribuição
+## 6. Visual Comercial de Wii (Hardware GX / TEV)
+- [ ] **Texturas procedurais no GX (`GXTexObj`)**
+  - [ ] Gramado com faixas/micro-textura e linhas nítidas de estádio
+  - [ ] Reflexo / env-map metálico simples via `GX_TG_NRM` + TEV multi-estágio na lataria dos carros
+- [ ] **Iluminação & Sombras no Flipper/Hollywood**
+  - [ ] Luz especular em hardware (`GX_AF_SPEC`) nos carros e na bola
+  - [ ] Sombras projetadas nítidas dos carros e da bola + iluminação dourada de Overtime
+  - [ ] Cenário exterior / arquibancadas low-poly ao redor da arena (cara de estádio de verdade)
+
+## 7. Empacotamento & Distribuição
 - [ ] **Pacote Homebrew Channel (`.dol`)**
   - [ ] Estrutura `apps/vroomgx/` com `boot.dol`, `meta.xml` e `icon.png`
 - [ ] **Build `.wbfs` / `.wad`**
