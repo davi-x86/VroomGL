@@ -39,6 +39,7 @@ public:
 
 private:
     void BeginReplayOrFinish(MatchState& state, const PhysicsWorld& world) noexcept;
+    bool FinishReplayOrRegulationEnd(MatchState& state) noexcept;
 
     uint32_t kickoff_index_ = 0;
     int32_t frames_since_kickoff_ = 0;

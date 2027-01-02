@@ -1271,3 +1271,118 @@ RL_TEST(Game_SpectatorModeBotVsBotAndDirectorCam) {
     }
     RL_ASSERT(total_disp > 500.0f);
 }
+
+RL_TEST(Game_ZeroSecondBeachBallGroundAndZeroSecondGoal) {
+    // 1. Beach Ball at 0:00: stays active in air, ends/enters OT when touching ground at EffectiveBallRadius
+    {
+        auto mm = std::make_unique<MatchManager>();
+        MatchConfig cfg{};
+        cfg.mode = GameMode::BeachBall;
+        cfg.team_size = 1;
+        cfg.bot_difficulty = BotDifficulty::Bronze;
+        cfg.match_duration_sec = 0.5f;
+        mm->StartMatch(cfg);
+        AdvancePastCountdown(*mm);
+
+        const float beach_r = EffectiveBallRadius(mm->World().GetBall());
+        RL_ASSERT(beach_r > cfg::BALL_RADIUS + 20.0f);
+
+        // Keep ball airborne past 0:00 -> must stay in ActivePlay
+        mm->MutableWorld().PlaceBall(Vec3{0.0f, 0.0f, 900.0f}, Vec3{0.0f, 0.0f, 50.0f});
+        mm->RunHeadlessSteps(70);
+        RL_ASSERT_NEAR(mm->State().time_remaining, 0.0f, 1e-4f);
+        RL_ASSERT_EQ(mm->State().phase, MatchPhase::ActivePlay);
+
+        // Drop Beach Ball onto floor (z == beach_r) -> tied 0-0 triggers OvertimeCountdown
+        mm->MutableWorld().PlaceBall(Vec3{0.0f, 0.0f, beach_r + 1.0f}, Vec3{0.0f, 0.0f, -20.0f});
+        mm->Step(CarInput{});
+        RL_ASSERT_EQ(mm->State().phase, MatchPhase::OvertimeCountdown);
+        RL_ASSERT(mm->State().is_overtime);
+    }
+
+    // 2. Zero-second goal breaking a tie (0-0 -> 1-0 at 0:00) -> Replay -> MatchOver (NO extra kickoff!)
+    {
+        auto mm = std::make_unique<MatchManager>();
+        MatchConfig cfg{};
+        cfg.mode = GameMode::BeachBall;
+        cfg.team_size = 1;
+        cfg.bot_difficulty = BotDifficulty::Bronze;
+        cfg.match_duration_sec = 0.5f;
+        mm->StartMatch(cfg);
+        AdvancePastCountdown(*mm);
+
+        mm->MutableWorld().PlaceBall(Vec3{0.0f, 0.0f, 900.0f}, Vec3{0.0f, 0.0f, 50.0f});
+        mm->RunHeadlessSteps(70);
+        RL_ASSERT_NEAR(mm->State().time_remaining, 0.0f, 1e-4f);
+        RL_ASSERT_EQ(mm->State().phase, MatchPhase::ActivePlay);
+
+        // Score buzzer-beater into Orange goal (+Y) at 0:00
+        mm->MutableWorld().PlaceBall(Vec3{0.0f, 4950.0f, 300.0f}, Vec3{0.0f, 2400.0f, 0.0f});
+        bool scored = false;
+        for (int i = 0; i < 60; ++i) {
+            mm->Step(CarInput{});
+            if (mm->State().phase == MatchPhase::GoalScored) {
+                scored = true;
+                break;
+            }
+        }
+        RL_ASSERT(scored);
+        RL_ASSERT_EQ(mm->State().blue_score, 1);
+
+        // Celebration -> ReplayPlayback -> MatchOver when replay finishes
+        mm->RunHeadlessSteps(250);
+        RL_ASSERT_EQ(mm->State().phase, MatchPhase::ReplayPlayback);
+        bool ended = false;
+        for (int i = 0; i < 1200; ++i) {
+            mm->Step(CarInput{});
+            if (mm->State().phase == MatchPhase::MatchOver) {
+                ended = true;
+                break;
+            }
+        }
+        RL_ASSERT(ended);
+        RL_ASSERT(!mm->State().is_overtime);
+    }
+
+    // 3. Zero-second goal tying the game (0-1 -> 1-1 at 0:00) -> SkipReplay -> OvertimeCountdown!
+    {
+        auto mm = std::make_unique<MatchManager>();
+        MatchConfig cfg{};
+        cfg.mode = GameMode::Soccar;
+        cfg.team_size = 1;
+        cfg.bot_difficulty = BotDifficulty::Bronze;
+        cfg.match_duration_sec = 0.5f;
+        mm->StartMatch(cfg);
+        AdvancePastCountdown(*mm);
+
+        // Orange scores first during regulation
+        mm->MutableWorld().PlaceBall(Vec3{0.0f, -4950.0f, 200.0f}, Vec3{0.0f, -2400.0f, 0.0f});
+        for (int i = 0; i < 60 && mm->State().phase != MatchPhase::GoalScored; ++i) {
+            mm->Step(CarInput{});
+        }
+        RL_ASSERT_EQ(mm->State().orange_score, 1);
+        mm->RunHeadlessSteps(250);
+        RL_ASSERT_EQ(mm->State().phase, MatchPhase::ReplayPlayback);
+        RL_ASSERT(mm->SkipReplay());
+        AdvancePastCountdown(*mm);
+
+        // Keep ball airborne past 0:00, then Blue scores tying goal at 0:00
+        mm->MutableWorld().PlaceBall(Vec3{0.0f, 0.0f, 900.0f}, Vec3{0.0f, 0.0f, 50.0f});
+        mm->RunHeadlessSteps(80);
+        RL_ASSERT_NEAR(mm->State().time_remaining, 0.0f, 1e-4f);
+        RL_ASSERT_EQ(mm->State().phase, MatchPhase::ActivePlay);
+
+        mm->MutableWorld().PlaceBall(Vec3{0.0f, 4950.0f, 200.0f}, Vec3{0.0f, 2400.0f, 0.0f});
+        for (int i = 0; i < 60 && mm->State().phase != MatchPhase::GoalScored; ++i) {
+            mm->Step(CarInput{});
+        }
+        RL_ASSERT_EQ(mm->State().blue_score, 1);
+        RL_ASSERT_EQ(mm->State().orange_score, 1);
+
+        mm->RunHeadlessSteps(250);
+        RL_ASSERT_EQ(mm->State().phase, MatchPhase::ReplayPlayback);
+        RL_ASSERT(mm->SkipReplay());
+        RL_ASSERT_EQ(mm->State().phase, MatchPhase::OvertimeCountdown);
+        RL_ASSERT(mm->State().is_overtime);
+    }
+}

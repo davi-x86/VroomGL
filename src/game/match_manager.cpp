@@ -541,7 +541,11 @@ void MatchManager::AssignCarNames() noexcept {
 
 bool MatchManager::SkipReplay() noexcept {
     if (soccar_.SkipReplay(state_)) {
-        HandleKickoffReset();
+        if (state_.phase == MatchPhase::MatchOver) {
+            player_recorder_.FlushToDisk();
+        } else {
+            HandleKickoffReset();
+        }
         return true;
     }
     return false;
@@ -631,6 +635,9 @@ void MatchManager::StepMulti(const std::array<CarInput, cfg::MAX_LOCAL_PLAYERS>&
         state_.replay_skip_votes_needed = std::max<uint8_t>(1u, std::min<uint8_t>(num_local_players_, cfg::MAX_LOCAL_PLAYERS));
         stats_tracker_.TickCallouts(state_, cfg::DT);
         const SoccarStepResult res = soccar_.Update(config_, state_, world_, cfg::DT);
+        if (state_.phase == MatchPhase::MatchOver) {
+            player_recorder_.FlushToDisk();
+        }
         if (res.request_kickoff_reset) {
             HandleKickoffReset();
         }
