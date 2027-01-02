@@ -313,6 +313,7 @@ int main() {
     float time_sec = 0.0f;
     constexpr float kFrameDt = 1.0f / 60.0f;
     rl::MatchPhase prev_phase = match_mgr->State().phase;
+    bool prev_replay_exploded = false;
     StickNavState stick_nav{};
 
     while (true) {
@@ -503,18 +504,27 @@ int main() {
             const float dur = std::max(0.1f, ms.replay_duration_sec);
             const float progress = std::clamp(1.0f - (ms.phase_timer / dur), 0.0f, 1.0f);
             if (phase_changed) {
+                prev_replay_exploded = false;
                 renderer.ClearParticles();
                 cam.ResetReplay(snap, ms.last_scorer_car_id, scoring_team);
             }
-            cam.UpdateReplay(kFrameDt, snap, ms.last_scorer_car_id, scoring_team, progress);
-        } else if (hid < snap.num_cars) {
-            if (phase_changed &&
-                (ms.phase == rl::MatchPhase::KickoffCountdown ||
-                 ms.phase == rl::MatchPhase::OvertimeCountdown)) {
-                renderer.ClearParticles();
-                cam.Reset(snap.cars[hid].pos, snap.cars[hid].orient, snap.ball.pos);
+            if (snap.ball.is_exploded && !prev_replay_exploded) {
+                prev_replay_exploded = true;
+                merged_ev.goal_scored = true;
+                merged_ev.scoring_team = scoring_team;
             }
-            cam.Update(kFrameDt, snap.cars[hid], snap.ball.pos);
+            cam.UpdateReplay(kFrameDt, snap, ms.last_scorer_car_id, scoring_team, progress);
+        } else {
+            prev_replay_exploded = false;
+            if (hid < snap.num_cars) {
+                if (phase_changed &&
+                    (ms.phase == rl::MatchPhase::KickoffCountdown ||
+                     ms.phase == rl::MatchPhase::OvertimeCountdown)) {
+                    renderer.ClearParticles();
+                    cam.Reset(snap.cars[hid].pos, snap.cars[hid].orient, snap.ball.pos);
+                }
+                cam.Update(kFrameDt, snap.cars[hid], snap.ball.pos);
+            }
         }
 
         // Update 3D spatial audio (AESND) & GX particles
