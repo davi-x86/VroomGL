@@ -25,9 +25,12 @@ O Wii não usa shaders programáveis livres (HLSL/GLSL), mas possui o **TEV (Tex
    - Copia o EFB em resolução reduzida (`1/4` ou `1/2`, formato `GX_TF_RGB565`) via `GX_CopyTex(..., GX_FALSE)`, aplica threshold/brilho no TEV e desenha um quad fullscreen em **additive blend** (`GX_BL_SRCALPHA, GX_BL_ONE`) com leve blur de 2–4 taps — mesmo truque usado em *Super Mario Galaxy* e *Twilight Princess*.
 6. **Sombras Projetadas Nítidas:**
    - Blob-shadows texturizadas com gradiente radial suave (custo mínimo) **ou** sombra projetada real via **Render-to-Texture (EFB copy)** projetada no chão sob os carros e a bola.
-7. **Estádio Exterior Completo em Display Lists:**
+7. **Lens Flare Nativo via `GX_PeekZ` (Oclusão em hardware):**
+   - Projeta a posição 3D do sol, dos refletores do estádio (e flashes de gol/Heatseeker) para 2D e lê o Z-buffer direto do EFB com `GX_PeekZ(x, y, &z)` para checar oclusão em 1 pixel (com fade temporal suave).
+   - Desenha 4–6 sprites/anéis/estrelas radiais (`64×64` procedural) ao longo do eixo luz → centro da tela em **additive blend** (`< 0.05 ms` por frame).
+8. **Estádio Exterior Completo em Display Lists:**
    - Arquibancadas, refletores, torres, banners e sky dome em Display Lists pré-compiladas (`GX_CallDispList`): o GX processa ~20–40 mil triângulos por frame tranquilamente com zero custo de CPU por vértice.
-8. **Saída de Vídeo:**
+9. **Saída de Vídeo:**
    - **480p (640×480)** em **4:3 (CRT-safe 90%)** ou **16:9 anamórfico** (`CONF_GetAspectRatio()`).
 
 ### Features Nativas do Console que acompanham o visual
@@ -59,6 +62,7 @@ O Wii não usa shaders programáveis livres (HLSL/GLSL), mas possui o **TEV (Tex
 | **Lataria dos Carros** | 2–3 estágios | Cor do time/Mii × difusa + `Env-Map` esférico (`GX_TG_NRM`) + canal especular (`GX_AF_SPEC`) para acabamento glossy/metálico. |
 | **Bola Heatseeker Neon** | 1–2 estágios | Ambient neon elevado + TEV tint dinâmico (Branco → Ciano/Laranja → Magenta) + 2 cascas esféricas aditivas + `GX_LIGHT2` pontual iluminando a arena. |
 | **Bloom Pós-Processo** | 1 estágio | EFB copy `160×120` → threshold no TEV → quad aditivo fullscreen. |
+| **Lens Flare (Sol / Refletores)** | 1 estágio | Oclusão via `GX_PeekZ` no EFB + 4–6 sprites radiais aditivos no eixo luz → centro da tela. |
 | **UI 4:3 Y2K / PS2** | 1 estágio | Paralelogramos com gradiente vertical de vértice (efeito glossy) + sombra deslocada em `GX_VTXFMT1`. |
 
 ---

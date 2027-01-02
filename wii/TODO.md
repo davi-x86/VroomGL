@@ -56,6 +56,7 @@ Checklist oficial do port nativo de Nintendo Wii (`port/vroomgx` — 100% `libog
 - [ ] **Iluminação & Sombras no Flipper/Hollywood**
   - [ ] Luz especular em hardware (`GX_AF_SPEC`) nos carros e na bola
   - [ ] Sombras projetadas nítidas dos carros e da bola + iluminação dourada de Overtime
+  - [ ] **Lens Flare nativo via `GX_PeekZ`** no sol, refletores do estádio e explosão de gol
   - [ ] Cenário exterior / arquibancadas low-poly ao redor da arena (cara de estádio de verdade)
 
 ## 7. Empacotamento & Distribuição
