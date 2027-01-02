@@ -5,6 +5,7 @@
 #include "wii/gx_renderer.hpp"
 #include "wii/wii_audio.hpp"
 
+#include <fat.h>
 #include <gccore.h>
 #include <ogc/lwp_watchdog.h>
 #include <wiiuse/wpad.h>
@@ -231,9 +232,10 @@ constexpr rl::GameMode kWiiModes[5] = {
 int main() {
     WPAD_Init();
     PAD_Init();
+    const bool sd_ok = fatInitDefault();
 
     rl::wii::GxRenderer renderer;
-    if (!renderer.Initialize()) {
+    if (!renderer.Initialize(sd_ok)) {
         return 1;
     }
 
@@ -251,12 +253,19 @@ int main() {
     menu.bot_diff = rl::BotDifficulty::Gold;
 
     int mode_idx = 0;
+    int car_idx = 0;
     int diff_idx = static_cast<int>(rl::BotDifficulty::Gold);
     uint32_t seed_counter = 1337u;
     char mode_label[48]{};
 
     rl::Camera cam;
     cam.SetBallCam(true);
+
+    auto apply_human_car_body = [&]() {
+        rl::CarLoadout lo{};
+        lo.body = menu.car_body;
+        match_mgr->SetHumanLoadout(lo);
+    };
 
     auto silence_gameplay_audio = [&]() {
         audio->Synth().SetEngineParams(false, 0.0f, 0.0f, false);
@@ -272,7 +281,9 @@ int main() {
         cfg.num_local_players = 1;
         cfg.random_seed = seed_counter++;
         match_mgr->SetHumanControlled(true);
+        apply_human_car_body();
         match_mgr->StartMatch(cfg);
+        apply_human_car_body();
         renderer.ClearParticles();
         silence_gameplay_audio();
     };
@@ -296,7 +307,9 @@ int main() {
                           ShortDiffName(cfg.bot_difficulty));
         }
         match_mgr->SetHumanControlled(true);
+        apply_human_car_body();
         match_mgr->StartMatch(cfg);
+        apply_human_car_body();
         renderer.ClearParticles();
 
         const rl::PhysicsSnapshot snap = match_mgr->GetRenderSnapshot(1.0f);
@@ -324,14 +337,15 @@ int main() {
         }
 
         // =====================================================================
-        // 1. MAIN MENU STATE (Live 3D Arena Orbit + Native GX Menu)
+        // 1. MAIN MENU STATE (Live 3D Hero Car + Arena + Native GX Menu)
         // =====================================================================
         if (menu.screen == rl::wii::WiiMenuScreen::MainMenu) {
+            constexpr int kMainMenuRows = 6;
             if (btn.nav_up) {
-                menu.cursor = (menu.cursor + 4) % 5;
+                menu.cursor = (menu.cursor + kMainMenuRows - 1) % kMainMenuRows;
                 audio->Synth().TriggerUiHover();
             } else if (btn.nav_down) {
-                menu.cursor = (menu.cursor + 1) % 5;
+                menu.cursor = (menu.cursor + 1) % kMainMenuRows;
                 audio->Synth().TriggerUiHover();
             }
 
@@ -341,10 +355,17 @@ int main() {
                     mode_idx = (mode_idx + dir + 5) % 5;
                     menu.mode = kWiiModes[mode_idx];
                     audio->Synth().TriggerUiToggle();
-                } else if (menu.cursor == 2 && menu.mode != rl::GameMode::FreePlay) {
+                } else if (menu.cursor == 2) {
+                    car_idx = (car_idx + dir + static_cast<int>(rl::cosmetics::NUM_CAR_BODIES)) %
+                              static_cast<int>(rl::cosmetics::NUM_CAR_BODIES);
+                    menu.car_body = static_cast<rl::CarBodyId>(car_idx);
+                    apply_human_car_body();
+                    match_mgr->MutableWorld().SyncSnapshots();
+                    audio->Synth().TriggerUiEquip();
+                } else if (menu.cursor == 3 && menu.mode != rl::GameMode::FreePlay) {
                     menu.team_size = ((menu.team_size - 1 + dir + 3) % 3) + 1;
                     audio->Synth().TriggerUiToggle();
-                } else if (menu.cursor == 3 && menu.mode != rl::GameMode::FreePlay) {
+                } else if (menu.cursor == 4 && menu.mode != rl::GameMode::FreePlay) {
                     diff_idx = (diff_idx + dir + 8) % 8;
                     menu.bot_diff = static_cast<rl::BotDifficulty>(diff_idx);
                     audio->Synth().TriggerUiToggle();
@@ -359,26 +380,37 @@ int main() {
                 mode_idx = (mode_idx + 1) % 5;
                 menu.mode = kWiiModes[mode_idx];
                 audio->Synth().TriggerUiToggle();
-            } else if (btn.confirm && menu.cursor == 2 && menu.mode != rl::GameMode::FreePlay) {
+            } else if (btn.confirm && menu.cursor == 2) {
+                car_idx = (car_idx + 1) % static_cast<int>(rl::cosmetics::NUM_CAR_BODIES);
+                menu.car_body = static_cast<rl::CarBodyId>(car_idx);
+                apply_human_car_body();
+                match_mgr->MutableWorld().SyncSnapshots();
+                audio->Synth().TriggerUiEquip();
+            } else if (btn.confirm && menu.cursor == 3 && menu.mode != rl::GameMode::FreePlay) {
                 menu.team_size = (menu.team_size % 3) + 1;
                 audio->Synth().TriggerUiToggle();
-            } else if (btn.confirm && menu.cursor == 3 && menu.mode != rl::GameMode::FreePlay) {
+            } else if (btn.confirm && menu.cursor == 4 && menu.mode != rl::GameMode::FreePlay) {
                 diff_idx = (diff_idx + 1) % 8;
                 menu.bot_diff = static_cast<rl::BotDifficulty>(diff_idx);
                 audio->Synth().TriggerUiToggle();
-            } else if (btn.confirm && menu.cursor == 4) {
+            } else if (btn.confirm && menu.cursor == 5) {
                 audio->Synth().TriggerUiBack();
                 break;
             }
 
             silence_gameplay_audio();
             time_sec += kFrameDt;
-            cam.SetMenuOrbit(time_sec);
             const rl::PhysicsSnapshot snap = match_mgr->GetRenderSnapshot(1.0f);
+            const uint8_t hid = match_mgr->HumanCarId(0);
+            if (hid < snap.num_cars) {
+                cam.SetMainMenuHero(time_sec, snap.cars[hid].pos);
+            } else {
+                cam.SetMenuOrbit(time_sec);
+            }
             renderer.SetSimTimeMs(0.0f);
             renderer.RenderFrame(snap, match_mgr->State(), cam,
                                  match_mgr->World().GetBoostPads(),
-                                 match_mgr->HumanCarId(0), mode_label, time_sec, menu);
+                                 hid, mode_label, time_sec, menu);
             continue;
         }
 

@@ -1,5 +1,7 @@
 #include "wii/gx_renderer.hpp"
 
+#include "render/obj_loader.hpp"
+
 #include <ogc/lwp_watchdog.h>
 
 #include <algorithm>
@@ -159,6 +161,18 @@ const char* MenuBotDiffName(BotDifficulty d) noexcept {
     }
 }
 
+const char* MenuCarBodyName(CarBodyId b) noexcept {
+    switch (b) {
+    case CarBodyId::Octane:    return "OCTANE";
+    case CarBodyId::Fennec:    return "FENNEC";
+    case CarBodyId::TakumiRXT: return "TAKUMI RXT";
+    case CarBodyId::Dominus:   return "DOMINUS";
+    case CarBodyId::Breakout:  return "BREAKOUT";
+    case CarBodyId::Plank:     return "PLANK";
+    default:                   return "OCTANE";
+    }
+}
+
 Vec3 HeatseekerNeonColor(const HeatseekerState& hs) noexcept {
     if (!hs.is_seeking) {
         return Vec3{0.98f, 0.99f, 1.00f}; // Pure neon white before first touch
@@ -192,7 +206,9 @@ void GxDisplayListMesh::Destroy() noexcept {
     list_size = 0;
 }
 
-bool GxRenderer::Initialize() noexcept {
+bool GxRenderer::Initialize(bool sd_mounted) noexcept {
+    sd_mounted_ = sd_mounted;
+    sd_models_loaded_ = 0;
     VIDEO_Init();
     rmode_ = VIDEO_GetPreferredMode(nullptr);
     if (!rmode_) {
@@ -269,13 +285,31 @@ bool GxRenderer::Initialize() noexcept {
     GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
     GX_InvVtxCache();
 
-    const MeshData octane = mesh_gen::GenerateOctaneCar();
     bool ok = true;
     ok = ok && CompileDisplayList(mesh_gen::GenerateArenaFloor(), arena_floor_dl_, {1.0f, 1.0f, 1.0f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateArenaWalls(), arena_walls_dl_, {0.82f, 0.90f, 0.98f}, 255);
-    ok = ok && CompileDisplayList(octane, car_blue_dl_, {0.14f, 0.56f, 1.0f}, 255);
-    ok = ok && CompileDisplayList(octane, car_orange_dl_, {1.0f, 0.44f, 0.10f}, 255);
-    ok = ok && CompileDisplayList(mesh_gen::GenerateWheel(15.5f, 12.0f, 8), wheel_dl_, {1.0f, 1.0f, 1.0f}, 255);
+
+    // Load all 6 sculpted .obj car bodies from Wii SD Card (sd:/apps/vroomgx/assets/models/<slug>.obj)
+    // with automatic procedural fallback if SD is absent or a model is missing.
+    for (size_t b = 0; b < cosmetics::NUM_CAR_BODIES; ++b) {
+        const CarBodyId body = static_cast<CarBodyId>(b);
+        MeshData car_mesh;
+        bool from_sd = false;
+        if (sd_mounted_) {
+            const std::string obj_path = obj_loader::FindCarModelPath(cosmetics::BodySlug(body));
+            if (!obj_path.empty() && obj_loader::LoadCarObj(obj_path, car_mesh)) {
+                from_sd = true;
+                ++sd_models_loaded_;
+            }
+        }
+        if (!from_sd) {
+            car_mesh = mesh_gen::GenerateCarBody(body);
+        }
+        ok = ok && CompileDisplayList(car_mesh, car_blue_dls_[b], {0.14f, 0.56f, 1.0f}, 255, true);
+        ok = ok && CompileDisplayList(car_mesh, car_orange_dls_[b], {1.0f, 0.44f, 0.10f}, 255, true);
+    }
+
+    ok = ok && CompileDisplayList(mesh_gen::GenerateWheel(12.5f, 11.5f, 8), wheel_dl_, {1.0f, 1.0f, 1.0f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateBall(cfg::BALL_RADIUS, 2), ball_dl_, {1.0f, 1.0f, 1.0f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateBeachBall(cfg::BALL_RADIUS * 1.35f, 10, 14), beach_ball_dl_, {1.0f, 1.0f, 1.0f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateUnitSphere(2), halo_sphere_dl_, {1.0f, 1.0f, 1.0f}, 255);
@@ -302,8 +336,8 @@ void GxRenderer::Shutdown() noexcept {
     ClearParticles();
     arena_floor_dl_.Destroy();
     arena_walls_dl_.Destroy();
-    car_blue_dl_.Destroy();
-    car_orange_dl_.Destroy();
+    for (auto& dl : car_blue_dls_) dl.Destroy();
+    for (auto& dl : car_orange_dls_) dl.Destroy();
     wheel_dl_.Destroy();
     ball_dl_.Destroy();
     beach_ball_dl_.Destroy();
@@ -327,7 +361,8 @@ void GxRenderer::Shutdown() noexcept {
 }
 
 bool GxRenderer::CompileDisplayList(const MeshData& mesh, GxDisplayListMesh& out,
-                                    const Vec3& tint, u8 alpha) noexcept {
+                                    const Vec3& tint, u8 alpha,
+                                    bool car_paint_only) noexcept {
     out.Destroy();
     if (mesh.indices.empty() || mesh.vertices.empty()) {
         return false;
@@ -356,12 +391,15 @@ bool GxRenderer::CompileDisplayList(const MeshData& mesh, GxDisplayListMesh& out
         GX_Begin(GX_TRIANGLES, GX_VTXFMT0, static_cast<u16>(chunk));
         for (u32 i = 0; i < chunk; ++i) {
             const MeshVertex& v = mesh.vertices[mesh.indices[offset + i]];
+            const bool apply_tint = !car_paint_only ||
+                                    (v.u >= 0.0f) ||
+                                    (v.color.x > 0.97f && v.color.y > 0.97f && v.color.z > 0.97f);
+            const float cr = apply_tint ? (v.color.x * tint.x) : v.color.x;
+            const float cg = apply_tint ? (v.color.y * tint.y) : v.color.y;
+            const float cb = apply_tint ? (v.color.z * tint.z) : v.color.z;
             GX_Position3f32(v.pos.x, v.pos.y, v.pos.z);
             GX_Normal3f32(v.normal.x, v.normal.y, v.normal.z);
-            GX_Color4u8(FloatToU8(v.color.x * tint.x),
-                        FloatToU8(v.color.y * tint.y),
-                        FloatToU8(v.color.z * tint.z),
-                        alpha);
+            GX_Color4u8(FloatToU8(cr), FloatToU8(cg), FloatToU8(cb), alpha);
         }
         GX_End();
         offset += chunk;
@@ -1058,39 +1096,48 @@ void GxRenderer::DrawMenuOverlay(const WiiMenuState& menu, const MatchState& mat
         DrawFlatQuad2D(0.0f, 0.0f, w, h, 4, 10, 22, 105);
 
         // Top Title Header Banner
-        const f32 hdr_w = 400.0f;
+        const f32 hdr_w = 408.0f;
         const f32 hdr_x = (w - hdr_w) * 0.5f;
-        DrawFlatQuad2D(hdr_x, 22.0f, hdr_w, 66.0f, 8, 16, 32, 228);
-        DrawFlatQuad2D(hdr_x, 22.0f, hdr_w * 0.5f, 4.0f, 38, 150, 255, 255);
-        DrawFlatQuad2D(hdr_x + hdr_w * 0.5f, 22.0f, hdr_w * 0.5f, 4.0f, 255, 130, 32, 255);
-        DrawTextCentered2D(w * 0.5f, 33.0f, 4.2f, "VROOMGX", 240, 248, 255);
-        DrawTextCentered2D(w * 0.5f, 70.0f, 1.45f, "NINTENDO WII NATIVE GX EDITION", 115, 210, 255);
+        DrawFlatQuad2D(hdr_x, 18.0f, hdr_w, 60.0f, 8, 16, 32, 228);
+        DrawFlatQuad2D(hdr_x, 18.0f, hdr_w * 0.5f, 4.0f, 38, 150, 255, 255);
+        DrawFlatQuad2D(hdr_x + hdr_w * 0.5f, 18.0f, hdr_w * 0.5f, 4.0f, 255, 130, 32, 255);
+        DrawTextCentered2D(w * 0.5f, 27.0f, 3.9f, "VROOMGX", 240, 248, 255);
+        if (sd_models_loaded_ > 0) {
+            std::snprintf(buf, sizeof(buf), "SD CARD: %d/%d 3D CAR MODELS LOADED",
+                          sd_models_loaded_, static_cast<int>(cosmetics::NUM_CAR_BODIES));
+            DrawTextCentered2D(w * 0.5f, 61.0f, 1.32f, buf, 95, 245, 150);
+        } else {
+            DrawTextCentered2D(w * 0.5f, 61.0f, 1.25f,
+                               sd_mounted_ ? "SD: NO OBJ IN /APPS/VROOMGX/ASSETS/MODELS"
+                                           : "NO SD CARD: PROCEDURAL CAR MODELS",
+                               255, 210, 95);
+        }
 
-        // Central Menu Card
-        const f32 cw = 400.0f;
-        const f32 ch = 278.0f;
+        // Central Menu Card (6 rows including Car Body selector)
+        const f32 cw = 408.0f;
+        const f32 ch = 304.0f;
         const f32 cx = (w - cw) * 0.5f;
-        const f32 cy = 112.0f;
-        DrawFlatQuad2D(cx, cy, cw, ch, 8, 15, 28, 224);
+        const f32 cy = 92.0f;
+        DrawFlatQuad2D(cx, cy, cw, ch, 8, 15, 28, 212);
         DrawFlatQuad2D(cx, cy, cw, 3.0f, 60, 175, 255, 240);
         DrawFlatQuad2D(cx, cy + ch - 3.0f, cw, 3.0f, 255, 132, 36, 240);
 
         const bool is_freeplay = (menu.mode == GameMode::FreePlay);
-        for (int row = 0; row < 5; ++row) {
-            const f32 ry = cy + 18.0f + static_cast<f32>(row) * 44.0f;
+        for (int row = 0; row < 6; ++row) {
+            const f32 ry = cy + 14.0f + static_cast<f32>(row) * 42.0f;
             const bool sel = (menu.cursor == row);
             if (sel) {
                 const u8 hi_a = static_cast<u8>(180 + static_cast<int>(55.0f * pulse));
                 if (row == 0) {
-                    DrawFlatQuad2D(cx + 18.0f, ry, cw - 36.0f, 36.0f, 26, 130, 235, hi_a);
-                } else if (row == 4) {
-                    DrawFlatQuad2D(cx + 18.0f, ry, cw - 36.0f, 36.0f, 175, 45, 45, hi_a);
+                    DrawFlatQuad2D(cx + 18.0f, ry, cw - 36.0f, 34.0f, 26, 130, 235, hi_a);
+                } else if (row == 5) {
+                    DrawFlatQuad2D(cx + 18.0f, ry, cw - 36.0f, 34.0f, 175, 45, 45, hi_a);
                 } else {
-                    DrawFlatQuad2D(cx + 18.0f, ry, cw - 36.0f, 36.0f, 26, 72, 136, hi_a);
+                    DrawFlatQuad2D(cx + 18.0f, ry, cw - 36.0f, 34.0f, 26, 72, 136, hi_a);
                 }
-                DrawFlatQuad2D(cx + 18.0f, ry, 5.0f, 36.0f, 255, 215, 70, 255);
+                DrawFlatQuad2D(cx + 18.0f, ry, 5.0f, 34.0f, 255, 215, 70, 255);
             } else {
-                DrawFlatQuad2D(cx + 18.0f, ry, cw - 36.0f, 36.0f, 16, 26, 46, 165);
+                DrawFlatQuad2D(cx + 18.0f, ry, cw - 36.0f, 34.0f, 16, 26, 46, 165);
             }
 
             const u8 tr = sel ? 255 : 195;
@@ -1098,40 +1145,45 @@ void GxRenderer::DrawMenuOverlay(const WiiMenuState& menu, const MatchState& mat
             const u8 tb = sel ? 255 : 230;
 
             if (row == 0) {
-                DrawTextCentered2D(w * 0.5f, ry + 10.0f, 2.35f,
+                DrawTextCentered2D(w * 0.5f, ry + 9.0f, 2.25f,
                                    sel ? "> PLAY MATCH <" : "PLAY MATCH",
                                    sel ? 255 : 120, sel ? 245 : 230, sel ? 130 : 255);
             } else if (row == 1) {
-                DrawText2D(cx + 32.0f, ry + 11.0f, 1.95f, "MODE", tr, tg, tb);
+                DrawText2D(cx + 32.0f, ry + 10.0f, 1.85f, "MODE", tr, tg, tb);
                 std::snprintf(buf, sizeof(buf), "< %s >", MenuModeName(menu.mode));
-                DrawText2D(cx + 182.0f, ry + 11.0f, 1.95f, buf,
+                DrawText2D(cx + 182.0f, ry + 10.0f, 1.85f, buf,
                            sel ? 255 : 115, sel ? 225 : 220, sel ? 95 : 255);
             } else if (row == 2) {
-                DrawText2D(cx + 32.0f, ry + 11.0f, 1.95f, "TEAMS", tr, tg, tb);
+                DrawText2D(cx + 32.0f, ry + 10.0f, 1.85f, "CAR", tr, tg, tb);
+                std::snprintf(buf, sizeof(buf), "< %s >", MenuCarBodyName(menu.car_body));
+                DrawText2D(cx + 182.0f, ry + 10.0f, 1.80f, buf,
+                           sel ? 255 : 125, sel ? 235 : 245, sel ? 110 : 185);
+            } else if (row == 3) {
+                DrawText2D(cx + 32.0f, ry + 10.0f, 1.85f, "TEAMS", tr, tg, tb);
                 if (is_freeplay) {
-                    DrawText2D(cx + 182.0f, ry + 11.0f, 1.95f, "SOLO", 130, 145, 165);
+                    DrawText2D(cx + 182.0f, ry + 10.0f, 1.85f, "SOLO", 130, 145, 165);
                 } else {
                     std::snprintf(buf, sizeof(buf), "< %dV%d >", menu.team_size, menu.team_size);
-                    DrawText2D(cx + 182.0f, ry + 11.0f, 1.95f, buf,
+                    DrawText2D(cx + 182.0f, ry + 10.0f, 1.85f, buf,
                                sel ? 255 : 115, sel ? 225 : 220, sel ? 95 : 255);
                 }
-            } else if (row == 3) {
-                DrawText2D(cx + 32.0f, ry + 11.0f, 1.95f, "BOT SKILL", tr, tg, tb);
+            } else if (row == 4) {
+                DrawText2D(cx + 32.0f, ry + 10.0f, 1.85f, "BOT SKILL", tr, tg, tb);
                 if (is_freeplay) {
-                    DrawText2D(cx + 182.0f, ry + 11.0f, 1.95f, "NONE", 130, 145, 165);
+                    DrawText2D(cx + 182.0f, ry + 10.0f, 1.85f, "NONE", 130, 145, 165);
                 } else {
                     std::snprintf(buf, sizeof(buf), "< %s >", MenuBotDiffName(menu.bot_diff));
-                    DrawText2D(cx + 182.0f, ry + 11.0f, 1.75f, buf,
+                    DrawText2D(cx + 182.0f, ry + 10.0f, 1.70f, buf,
                                sel ? 255 : 255, sel ? 225 : 175, sel ? 95 : 85);
                 }
             } else {
-                DrawTextCentered2D(w * 0.5f, ry + 11.0f, 1.9f, "QUIT TO LOADER",
+                DrawTextCentered2D(w * 0.5f, ry + 10.0f, 1.85f, "QUIT TO LOADER",
                                    sel ? 255 : 225, sel ? 235 : 120, sel ? 235 : 120);
             }
         }
 
         // Mode description inside card footer
-        DrawTextCentered2D(w * 0.5f, cy + ch - 26.0f, 1.45f, MenuModeDesc(menu.mode), 145, 225, 255);
+        DrawTextCentered2D(w * 0.5f, cy + ch - 24.0f, 1.40f, MenuModeDesc(menu.mode), 145, 225, 255);
 
         // Controls Help Strip at bottom
         DrawFlatQuad2D(40.0f, h - 46.0f, w - 80.0f, 28.0f, 8, 15, 28, 215);
@@ -1315,8 +1367,9 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
             continue;
         }
 
+        const size_t body_idx = static_cast<size_t>(car.body) % cosmetics::NUM_CAR_BODIES;
         const GxDisplayListMesh& body_dl =
-            (car.team == Team::Blue) ? car_blue_dl_ : car_orange_dl_;
+            (car.team == Team::Blue) ? car_blue_dls_[body_idx] : car_orange_dls_[body_idx];
         const Mat4 cm4 = Mat4::FromTransform(car.pos, car.orient);
         Mtx cmodel{}, cmv{};
         Mat4ToGxMtx(cm4, cmodel);
@@ -1347,27 +1400,40 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
             continue;
         }
 
+        const bool is_octane = (car.body == CarBodyId::Octane);
         const Mat3 basis = car.orient.ToMat3();
         const float fwd_speed = car.vel.Dot(basis.Forward());
-        wheel_spin_[i] += (fwd_speed / 15.5f) * dt;
+        wheel_spin_[i] += (fwd_speed / 12.5f) * dt;
         const Quat spin_q = Quat::FromAxisAngle(Vec3::UnitY(), wheel_spin_[i]);
         constexpr Vec3 kWheelOffsets[4] = {
-            { 39.5f,  29.5f, -3.5f},
-            { 39.5f, -29.5f, -3.5f},
-            {-34.5f,  31.5f, -3.5f},
-            {-34.5f, -31.5f, -3.5f}
+            { 38.0f,  30.5f, 10.5f},
+            { 38.0f, -30.5f, 10.5f},
+            {-34.0f,  30.5f, 10.5f},
+            {-34.0f, -30.5f, 10.5f}
         };
         for (int w = 0; w < 4; ++w) {
+            Vec3 local_off = kWheelOffsets[w];
+            Vec3 wheel_scale{1.0f, 1.0f, 1.0f};
+            if (is_octane && w >= 2) {
+                wheel_scale = {1.16f, 1.18f, 1.16f};
+                local_off.z += 2.0f;
+                local_off.y = (local_off.y > 0.0f) ? 31.8f : -31.8f;
+            }
             const float side_sign = (w % 2 == 0) ? 1.0f : -1.0f;
             const Quat flip_q = (side_sign < 0.0f)
                                     ? Quat::FromAxisAngle(Vec3::UnitZ(), kPi)
                                     : Quat::Identity();
-            const Mat4 wm4 = Mat4::FromTransform(car.pos + car.orient.RotateVec(kWheelOffsets[w]),
-                                                 car.orient * spin_q * flip_q);
-            Mtx wmodel{}, wmv{};
+            const Quat wq = car.orient * spin_q * flip_q;
+            const Mat4 wm4 = Mat4::FromTransform(car.pos + car.orient.RotateVec(local_off), wq, wheel_scale);
+            Mtx wmodel{}, wmv{}, wnrm{};
             Mat4ToGxMtx(wm4, wmodel);
             guMtxConcat(view, wmodel, wmv);
-            DrawMesh(wheel_dl_, wmv, wmv);
+            if (is_octane && w >= 2) {
+                MakeRigidNormalMtx(view, wq, wnrm);
+                DrawMesh(wheel_dl_, wmv, wnrm);
+            } else {
+                DrawMesh(wheel_dl_, wmv, wmv);
+            }
         }
     }
 

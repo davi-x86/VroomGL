@@ -4,8 +4,11 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#if !defined(GEKKO)
 #include <filesystem>
+#endif
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -15,7 +18,9 @@
 
 namespace rl::obj_loader {
 
+#if !defined(GEKKO)
 namespace fs = std::filesystem;
+#endif
 
 namespace {
 
@@ -73,7 +78,7 @@ MaterialInfo DefaultMaterialForName(const std::string& name) {
     return {{1.0f, 1.0f, 1.0f}, true};
 }
 
-void ParseMtlFile(const fs::path& mtl_path,
+void ParseMtlFile(const std::string& mtl_path,
                   std::unordered_map<std::string, MaterialInfo>& materials) {
     std::ifstream ifs(mtl_path);
     if (!ifs.is_open()) {
@@ -187,6 +192,23 @@ std::string FindCarModelPath(const char* body_slug) {
     if (!body_slug || body_slug[0] == '\0') {
         return {};
     }
+#if defined(GEKKO)
+    const std::string filename = std::string(body_slug) + ".obj";
+    const std::string candidates[] = {
+        std::string("sd:/apps/vroomgx/assets/models/") + filename,
+        std::string("sd:/apps/vroomgx/models/") + filename,
+        std::string("sd:/vroomgx/assets/models/") + filename,
+        std::string("sd:/assets/models/") + filename,
+        std::string("assets/models/") + filename
+    };
+    for (const std::string& path : candidates) {
+        if (std::FILE* fp = std::fopen(path.c_str(), "rb")) {
+            std::fclose(fp);
+            return path;
+        }
+    }
+    return {};
+#else
     const std::string rel = std::string("assets/models/") + body_slug + ".obj";
     std::error_code ec;
     if (fs::is_regular_file(rel, ec)) {
@@ -197,6 +219,7 @@ std::string FindCarModelPath(const char* body_slug) {
         return parent_rel;
     }
     return {};
+#endif
 }
 
 bool LoadCarObj(const std::string& obj_path, MeshData& out_mesh) {
@@ -205,7 +228,11 @@ bool LoadCarObj(const std::string& obj_path, MeshData& out_mesh) {
         return false;
     }
 
-    const fs::path base_dir = fs::path(obj_path).parent_path();
+    std::string base_dir;
+    const size_t slash_pos = obj_path.find_last_of("/\\");
+    if (slash_pos != std::string::npos) {
+        base_dir = obj_path.substr(0, slash_pos + 1);
+    }
 
     std::vector<Vec3> positions;
     std::vector<Vec3> normals;
@@ -277,7 +304,7 @@ bool LoadCarObj(const std::string& obj_path, MeshData& out_mesh) {
         } else if (token == "mtllib") {
             std::string mtl_rel;
             if (std::getline(iss >> std::ws, mtl_rel) && !mtl_rel.empty()) {
-                ParseMtlFile(base_dir / mtl_rel, material_map);
+                ParseMtlFile(base_dir + mtl_rel, material_map);
             }
         } else if (token == "usemtl") {
             std::string mtl_name;

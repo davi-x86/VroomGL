@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/constants.hpp"
+#include "core/cosmetics.hpp"
 #include "core/types.hpp"
 #include "render/camera.hpp"
 #include "render/mesh_gen.hpp"
@@ -25,6 +26,7 @@ struct WiiMenuState {
     GameMode mode = GameMode::Soccar; // Soccar, Rumble, Heatseeker, BeachBall, FreePlay
     int team_size = 1;                // 1..3
     BotDifficulty bot_diff = BotDifficulty::Gold;
+    CarBodyId car_body = CarBodyId::Octane;
 };
 
 struct GxDisplayListMesh {
@@ -36,8 +38,11 @@ struct GxDisplayListMesh {
 
 class GxRenderer {
 public:
-    bool Initialize() noexcept;
+    bool Initialize(bool sd_mounted = false) noexcept;
     void Shutdown() noexcept;
+
+    [[nodiscard]] int SdModelsLoaded() const noexcept { return sd_models_loaded_; }
+    [[nodiscard]] bool IsSdMounted() const noexcept { return sd_mounted_; }
 
     void RenderFrame(const PhysicsSnapshot& snap,
                      const MatchState& match,
@@ -60,7 +65,8 @@ public:
 private:
     bool CompileDisplayList(const MeshData& mesh, GxDisplayListMesh& out,
                             const Vec3& tint = {1.0f, 1.0f, 1.0f},
-                            u8 alpha = 255) noexcept;
+                            u8 alpha = 255,
+                            bool car_paint_only = false) noexcept;
     void SetupLighting(const Mtx view_mtx, const PhysicsSnapshot& snap, bool hide_ball) noexcept;
     void SetTevTint(u8 r, u8 g, u8 b, u8 a = 255) noexcept;
     void ResetTevTint() noexcept;
@@ -81,8 +87,8 @@ private:
 
     GxDisplayListMesh arena_floor_dl_{};
     GxDisplayListMesh arena_walls_dl_{};
-    GxDisplayListMesh car_blue_dl_{};
-    GxDisplayListMesh car_orange_dl_{};
+    std::array<GxDisplayListMesh, cosmetics::NUM_CAR_BODIES> car_blue_dls_{};
+    std::array<GxDisplayListMesh, cosmetics::NUM_CAR_BODIES> car_orange_dls_{};
     GxDisplayListMesh wheel_dl_{};
     GxDisplayListMesh ball_dl_{};
     GxDisplayListMesh beach_ball_dl_{};
@@ -123,6 +129,8 @@ private:
     std::array<float, cfg::MAX_CARS> wheel_spin_{};
     float last_time_ = 0.0f;
     float last_sim_ms_ = 0.0f;
+    bool sd_mounted_ = false;
+    int sd_models_loaded_ = 0;
     std::array<GxParticle, 256> particles_{};
     size_t particle_cursor_ = 0;
     uint32_t particle_rng_ = 0x517CC1B7u;

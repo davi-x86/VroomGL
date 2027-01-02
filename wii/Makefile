@@ -28,6 +28,7 @@ CPP_SRCS := \
 	../src/game/training_packs.cpp \
 	../src/game/match_manager.cpp \
 	../src/render/camera.cpp \
+	../src/render/obj_loader.cpp \
 	../src/render/mesh_gen.cpp \
 	../src/audio/synth_audio.cpp \
 	../src/wii/wii_audio.cpp \
@@ -40,11 +41,17 @@ INCLUDES := -I../src -I$(LIBOGC_INC)
 CXXFLAGS := $(MACHDEP) -O2 -g -Wall -Wextra -std=gnu++20 -DVROOM_NO_TELEMETRY -DVROOM_NO_NEURAL -ffunction-sections -fdata-sections $(INCLUDES)
 LDFLAGS  := $(MACHDEP) -Wl,-Map,$(BUILD)/$(TARGET).map -Wl,--gc-sections
 LIBPATHS := -L$(LIBOGC_LIB)
-LIBS     := -laesnd -lwiiuse -lbte -logc -lm
+LIBS     := -laesnd -lwiiuse -lbte -lfat -logc -lm
 
-.PHONY: all clean
+.PHONY: all sd clean
 
 all: $(TARGET).dol
+
+sd: $(TARGET).dol
+	@mkdir -p sd_root/apps/vroomgx/assets/models
+	cp -f $(TARGET).dol sd_root/apps/vroomgx/boot.dol
+	cp -f ../assets/models/*.obj ../assets/models/*.mtl sd_root/apps/vroomgx/assets/models/
+	@echo "SD Card layout ready at wii/sd_root/apps/vroomgx/"
 
 $(TARGET).dol: $(TARGET).elf
 	elf2dol $< $@
@@ -57,4 +64,4 @@ $(BUILD)/%.o: ../src/%.cpp
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 clean:
-	rm -rf $(BUILD) $(TARGET).elf $(TARGET).dol
+	rm -rf $(BUILD) $(TARGET).elf $(TARGET).dol sd_root
