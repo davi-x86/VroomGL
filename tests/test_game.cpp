@@ -7,6 +7,7 @@
 #include "game/season_mode.hpp"
 #include "game/soccar_mode.hpp"
 #include "game/training_packs.hpp"
+#include "physics/ball_physics.hpp"
 #include "physics/physics_world.hpp"
 #include "ui/menu_hud.hpp"
 #include "test_harness.hpp"
