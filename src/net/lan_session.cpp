@@ -791,7 +791,8 @@ void LanSession::BroadcastSnapshot(const PhysicsSnapshot& snap,
     ws.time_remaining = match.time_remaining;
     ws.phase_timer = match.phase_timer;
     ws.last_goal_speed_kmh = match.last_goal_speed_kmh;
-    ws.hs_active = match.heatseeker.active ? 1u : 0u;
+    ws.hs_active = static_cast<uint8_t>((match.heatseeker.active ? 1u : 0u) |
+                                        (match.heatseeker.is_seeking ? 2u : 0u));
     ws.hs_target_team = static_cast<uint8_t>(match.heatseeker.target_team);
     ws.total_players = HostTotalPlayers();
     ws.hs_intensity = match.heatseeker.intensity;
@@ -988,7 +989,8 @@ void LanSession::UpdateClient(float dt, const CarLoadout& local_loadout) noexcep
             ns.ball.last_touch_car_id = ws.ball_last_car;
             ns.boost_pad_active_mask = ws.boost_pad_mask;
             ns.num_cars = std::min<uint8_t>(ws.num_cars, cfg::MAX_CARS);
-            ns.heatseeker.active = (ws.hs_active != 0);
+            ns.heatseeker.active = ((ws.hs_active & 1u) != 0u);
+            ns.heatseeker.is_seeking = ((ws.hs_active & 2u) != 0u);
             ns.heatseeker.target_team = static_cast<Team>(ws.hs_target_team & 1u);
             ns.heatseeker.intensity = ws.hs_intensity;
 

@@ -148,7 +148,7 @@ void MatchManager::StartMatch(const MatchConfig& cfg) {
         AssignCarLoadouts();
 
         if (config_.mode == GameMode::Heatseeker) {
-            heatseeker_.Reset(state_);
+            heatseeker_.Reset(state_, config_.random_seed);
         } else {
             state_.heatseeker = HeatseekerState{};
         }
@@ -159,9 +159,14 @@ void MatchManager::StartMatch(const MatchConfig& cfg) {
             state_.rumble = RumbleState{};
         }
 
-        SetupKickoff(world_, config_.team_size, soccar_.KickoffIndex());
         if (config_.mode == GameMode::Heatseeker) {
-            heatseeker_.SetupSpawn(world_, Team::Blue);
+            SetupHeatseekerKickoff(world_, config_.team_size);
+            const Team first_serve = ((config_.random_seed ^ (config_.random_seed >> 3)) & 1u)
+                                         ? Team::Orange
+                                         : Team::Blue;
+            heatseeker_.SetupSpawn(world_, first_serve);
+        } else {
+            SetupKickoff(world_, config_.team_size, soccar_.KickoffIndex());
         }
     }
 
@@ -586,15 +591,18 @@ void MatchManager::HandleKickoffReset() noexcept {
     state_.num_active_callouts = 0;
     state_.active_callouts = {};
     stats_tracker_.OnKickoffReset();
-    SetupKickoff(world_, config_.team_size, soccar_.KickoffIndex());
 
     if (config_.mode == GameMode::Heatseeker) {
+        SetupHeatseekerKickoff(world_, config_.team_size);
         heatseeker_.OnGoalReset(state_, world_);
         const Team conceding_team = (state_.last_scoring_team == static_cast<uint8_t>(Team::Blue))
             ? Team::Orange : Team::Blue;
         heatseeker_.SetupSpawn(world_, conceding_team);
-    } else if (config_.mode == GameMode::Rumble) {
-        rumble_.OnGoalReset(state_, world_);
+    } else {
+        SetupKickoff(world_, config_.team_size, soccar_.KickoffIndex());
+        if (config_.mode == GameMode::Rumble) {
+            rumble_.OnGoalReset(state_, world_);
+        }
     }
 
     for (auto& bot : bots_) {
