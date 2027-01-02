@@ -6,6 +6,7 @@
 #include "physics/physics_world.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace rl {
@@ -26,13 +27,37 @@ constexpr float kUE3InvRotScale = kPiHS / 32768.0f;
 }
 } // namespace
 
-void HeatseekerMode::SetupSpawn(PhysicsWorld& world, Team conceding_team) noexcept {
-    // Exact RocketSim RLConst::Heatseeker BALL_START_POS / BALL_START_VEL
-    // Flipped in X & Y for Orange team.
-    const float s = (conceding_team == Team::Blue) ? 1.0f : -1.0f;
-    const Vec3 ball_pos{-1000.0f * s, -2220.0f * s, 92.75f};
-    const Vec3 ball_vel{0.0f, -65.0f * s, 650.0f};
-    world.PlaceBall(ball_pos, ball_vel, Vec3::Zero());
+uint32_t HeatseekerMode::NextRng() noexcept {
+    if (spawn_rng_ == 0u) {
+        spawn_rng_ = 0x9E3779B9u;
+    }
+    spawn_rng_ ^= spawn_rng_ << 13;
+    spawn_rng_ ^= spawn_rng_ >> 17;
+    spawn_rng_ ^= spawn_rng_ << 5;
+    return spawn_rng_;
+}
+
+void HeatseekerMode::SetupSpawn(PhysicsWorld& world, Team serving_team) noexcept {
+    // Pick a random player on the serving team and place the ball straight ahead of them!
+    std::array<uint8_t, cfg::MAX_CARS> team_cars{};
+    uint8_t team_count = 0;
+    for (uint8_t i = 0; i < world.NumCars(); ++i) {
+        if (world.GetCar(i).team == serving_team && team_count < cfg::MAX_CARS) {
+            team_cars[team_count++] = i;
+        }
+    }
+
+    const float s = (serving_team == Team::Blue) ? 1.0f : -1.0f;
+    float ball_x = 0.0f;
+    if (team_count > 0) {
+        const uint8_t chosen = team_cars[NextRng() % team_count];
+        ball_x = world.GetCar(chosen).pos.x;
+    }
+    const Vec3 ball_pos{ball_x, -2220.0f * s, cfg::BALL_RADIUS};
+    // Sit calmly at the serve spot during 3..2..1 countdown; pop up on GO!
+    world.PlaceBall(ball_pos, Vec3::Zero(), Vec3::Zero());
+    serve_team_ = serving_team;
+    serve_pending_ = true;
 }
 
 void HeatseekerMode::ApplyRocketSimHomingStep(const HeatseekerState& hs, PhysicsWorld& world) noexcept {
@@ -83,9 +108,13 @@ void HeatseekerMode::ApplyRocketSimHomingStep(const HeatseekerState& hs, Physics
     time_since_hit_ += cfg::DT;
 }
 
-void HeatseekerMode::Reset(MatchState& state) noexcept {
+void HeatseekerMode::Reset(MatchState& state, uint32_t seed) noexcept {
+    if (seed != 0u) {
+        spawn_rng_ = seed ^ 0x6C8E9CF5u;
+    }
     HeatseekerState& hs = state.heatseeker;
     hs.active = true;
+    hs.is_seeking = false;
     hs.target_team = Team::Orange;
     hs.touch_count = 0;
     hs.backboard_saves = 0;
@@ -93,10 +122,11 @@ void HeatseekerMode::Reset(MatchState& state) noexcept {
     hs.intensity = 0.0f;
     time_since_hit_ = 10.0f;
     y_target_dir_ = 0.0f;
+    serve_pending_ = false;
 }
 
 void HeatseekerMode::OnGoalReset(MatchState& state, PhysicsWorld& world) noexcept {
-    Reset(state);
+    Reset(state, 0u);
     world.SetBallExternalAccel(Vec3::Zero());
 }
 
@@ -111,9 +141,19 @@ void HeatseekerMode::UpdateEscalation(HeatseekerState& hs) noexcept {
     hs.intensity = std::clamp((hs.current_target_speed - kBaseTargetSpeed) / denom, 0.0f, 1.0f);
 }
 
-void HeatseekerMode::PreStep(MatchState& /*state*/, PhysicsWorld& world) noexcept {
+void HeatseekerMode::PreStep(MatchState& state, PhysicsWorld& world) noexcept {
     // RocketSim applies Heatseeker velocity blending directly in PostStep (no external linear accel).
     world.SetBallExternalAccel(Vec3::Zero());
+
+    // Launch the authentic upward Heatseeker serve pop right when countdown ends (GO!)
+    if (serve_pending_ && state.phase == MatchPhase::ActivePlay) {
+        serve_pending_ = false;
+        BallState& ball = world.MutableBall();
+        if (!ball.has_been_touched && ball.vel.LengthSq() < 100.0f) {
+            const float s = (serve_team_ == Team::Blue) ? 1.0f : -1.0f;
+            ball.vel = Vec3{0.0f, -65.0f * s, 650.0f};
+        }
+    }
 }
 
 void HeatseekerMode::PostStep(MatchState& state, PhysicsWorld& world) noexcept {
@@ -134,6 +174,7 @@ void HeatseekerMode::PostStep(MatchState& state, PhysicsWorld& world) noexcept {
             UpdateEscalation(hs);
         }
         y_target_dir_ = new_dir;
+        hs.is_seeking = true;
         hs.target_team = (new_dir > 0.0f) ? Team::Orange : Team::Blue;
     }
 
@@ -148,6 +189,7 @@ void HeatseekerMode::PostStep(MatchState& state, PhysicsWorld& world) noexcept {
             UpdateEscalation(hs);
         }
         y_target_dir_ = -y_target_dir_;
+        hs.is_seeking = true;
         hs.target_team = (y_target_dir_ > 0.0f) ? Team::Orange : Team::Blue;
     }
 

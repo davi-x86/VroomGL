@@ -278,20 +278,47 @@ RL_TEST(Game_HeatseekerHomingCurveAndEscalation) {
     MatchManager mm;
     MatchConfig cfg{};
     cfg.mode = GameMode::Heatseeker;
-    cfg.team_size = 1;
+    cfg.team_size = 2;
     cfg.bot_difficulty = BotDifficulty::Bronze;
+    cfg.random_seed = 2027u;
     mm.StartMatch(cfg);
+
+    // Before first touch: ball must be neutral (is_seeking == false), cars facing straight (+/-Y),
+    // and ball aligned directly ahead of one of the serving team's players!
+    RL_ASSERT(mm.State().heatseeker.active);
+    RL_ASSERT(!mm.State().heatseeker.is_seeking);
+    const BallState& init_ball = mm.World().GetBall();
+    RL_ASSERT_NEAR(std::fabs(init_ball.pos.y), 2220.0f, 1.0f);
+    bool aligned_with_server = false;
+    for (uint8_t i = 0; i < mm.World().NumCars(); ++i) {
+        const CarState& c = mm.World().GetCar(i);
+        const Vec3 fwd = c.orient.ToMat3().Forward();
+        RL_ASSERT_NEAR(fwd.x, 0.0f, 1e-3f);
+        RL_ASSERT_NEAR(fwd.y, (c.team == Team::Blue) ? 1.0f : -1.0f, 1e-3f);
+        if ((init_ball.pos.y < 0.0f && c.team == Team::Blue) ||
+            (init_ball.pos.y > 0.0f && c.team == Team::Orange)) {
+            if (std::fabs(c.pos.x - init_ball.pos.x) < 1.0f) {
+                aligned_with_server = true;
+            }
+        }
+    }
+    RL_ASSERT(aligned_with_server);
+
     AdvancePastCountdown(mm);
 
     RL_ASSERT(mm.State().heatseeker.active);
+    RL_ASSERT(!mm.State().heatseeker.is_seeking);
     RL_ASSERT_EQ(mm.State().heatseeker.touch_count, 0);
     RL_ASSERT_NEAR(mm.State().heatseeker.intensity, 0.0f, 1e-4f);
 
     // Blue car (car 0) drives straight into ball
     mm.MutableWorld().PlaceCar(
         0, Vec3{0.0f, -300.0f, cfg::CAR_RESTING_Z}, Quat::FromEuler(0.0f, kPi * 0.5f, 0.0f));
-    mm.MutableWorld().PlaceCar(
-        1, Vec3{3000.0f, 4000.0f, cfg::CAR_RESTING_Z}, Quat::FromEuler(0.0f, -kPi * 0.5f, 0.0f));
+    for (uint8_t i = 1; i < mm.World().NumCars(); ++i) {
+        mm.MutableWorld().PlaceCar(
+            i, Vec3{3000.0f, 4000.0f - 300.0f * static_cast<float>(i), cfg::CAR_RESTING_Z},
+            Quat::FromEuler(0.0f, -kPi * 0.5f, 0.0f));
+    }
     mm.MutableWorld().PlaceBall(Vec3{0.0f, 0.0f, cfg::BALL_RADIUS}, Vec3::Zero());
 
     CarInput drive_fwd{};
@@ -304,6 +331,7 @@ RL_TEST(Game_HeatseekerHomingCurveAndEscalation) {
             break;
         }
     }
+    RL_ASSERT(mm.State().heatseeker.is_seeking);
     RL_ASSERT(mm.State().heatseeker.touch_count >= 1);
     RL_ASSERT_EQ(mm.State().heatseeker.target_team, Team::Orange);
     RL_ASSERT(mm.State().heatseeker.current_target_speed >= HeatseekerMode::kBaseTargetSpeed);

@@ -1115,7 +1115,8 @@ int Application::Run() {
                         }
                     }
 
-                    if (curr_snap.heatseeker.active && curr_snap.ball.vel.LengthSq() > 400.0f * 400.0f) {
+                    if (curr_snap.heatseeker.active && curr_snap.heatseeker.is_seeking &&
+                        curr_snap.ball.vel.LengthSq() > 400.0f * 400.0f) {
                         const StepEvents hs_only{};
                         renderer_.Particles().EmitFromEvents(
                             curr_snap, hs_only, cfg::DT, GoalExplosionStyle::Classic, false);

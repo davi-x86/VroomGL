@@ -511,6 +511,7 @@ struct BoostPadState {
 
 struct HeatseekerState {
     bool active = false;
+    bool is_seeking = false; // False (white neutral ball) until first car touch
     Team target_team = Team::Orange;
     int32_t touch_count = 0;
     int32_t backboard_saves = 0;

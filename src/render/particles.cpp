@@ -358,9 +358,12 @@ void ParticleSystem::EmitFromEvents(const PhysicsSnapshot& snap, const StepEvent
         }
     }
 
-    // Heatseeker ball trail
-    if (snap.heatseeker.active && snap.ball.vel.LengthSq() > 400.0f * 400.0f) {
-        Vec3 c = Vec3::Lerp(Vec3{0.3f, 0.9f, 1.0f}, Vec3{1.0f, 0.22f, 0.75f}, snap.heatseeker.intensity);
+    // Heatseeker ball trail (only after first touch when seeking is engaged!)
+    if (snap.heatseeker.active && snap.heatseeker.is_seeking && snap.ball.vel.LengthSq() > 400.0f * 400.0f) {
+        const Vec3 team_col = (snap.heatseeker.target_team == Team::Orange)
+                                  ? Vec3{0.18f, 0.86f, 1.00f}
+                                  : Vec3{1.00f, 0.46f, 0.10f};
+        Vec3 c = Vec3::Lerp(team_col, Vec3{1.0f, 0.14f, 0.80f}, std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f));
         Vec3 offset{
             (NextRand01() - 0.5f) * 35.0f,
             (NextRand01() - 0.5f) * 35.0f,

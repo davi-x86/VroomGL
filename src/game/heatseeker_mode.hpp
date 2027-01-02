@@ -21,23 +21,26 @@ public:
     static constexpr float kSpeedBlend = 0.30f;             // SPEED_BLEND
     static constexpr float kMaxTurnPitch = 7000.0f * 3.14159265358979323846f / 32768.0f;
 
-    void Reset(MatchState& state) noexcept;
+    void Reset(MatchState& state, uint32_t seed = 0u) noexcept;
     void OnGoalReset(MatchState& state, PhysicsWorld& world) noexcept;
 
     void PreStep(MatchState& state, PhysicsWorld& world) noexcept;
     void PostStep(MatchState& state, PhysicsWorld& world) noexcept;
 
-    // Exact RocketSim Heatseeker spawn (flipped for Orange team):
-    //   BALL_START_POS = (-1000, -2220, 92.75)
-    //   BALL_START_VEL = (0, -65, 650)
-    void SetupSpawn(PhysicsWorld& world, Team conceding_team) noexcept;
+    // Places ball directly in front of a random player on `serving_team` at Y = +/-2220.
+    // The upward serve pop (0, -65*s, 650) triggers as soon as ActivePlay starts.
+    void SetupSpawn(PhysicsWorld& world, Team serving_team) noexcept;
 
 private:
     static void UpdateEscalation(HeatseekerState& hs) noexcept;
     void ApplyRocketSimHomingStep(const HeatseekerState& hs, PhysicsWorld& world) noexcept;
+    uint32_t NextRng() noexcept;
 
     float time_since_hit_ = 10.0f;
     float y_target_dir_ = 0.0f; // 0 = inactive until first touch, +1 = Orange goal, -1 = Blue goal
+    uint32_t spawn_rng_ = 1337u;
+    bool serve_pending_ = false;
+    Team serve_team_ = Team::Blue;
 };
 
 } // namespace rl

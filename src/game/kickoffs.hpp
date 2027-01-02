@@ -36,4 +36,8 @@ struct KickoffSpawn {
 // jump/flip/demo/rumble/touch state on cars and ball.
 void SetupKickoff(PhysicsWorld& world, uint8_t team_size, uint32_t kickoff_index) noexcept;
 
+// Heatseeker kickoff formation: all cars spawn facing straight ahead (+/-Y)
+// lined up in front of their own goal (Y = +/-3840).
+void SetupHeatseekerKickoff(PhysicsWorld& world, uint8_t team_size) noexcept;
+
 } // namespace rl

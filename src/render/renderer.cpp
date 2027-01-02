@@ -57,6 +57,9 @@ uniform int u_is_pearlescent;
 uniform int u_is_car_body;
 uniform int u_surface_mode; // 0=default/car, 1=arena_floor, 2=arena_wall, 3=boost_pad, 4=ceiling
 uniform float u_time;
+uniform vec3 u_ball_light_pos;
+uniform vec3 u_ball_light_color;
+uniform float u_ball_light_strength;
 
 out vec4 frag_color;
 
@@ -129,6 +132,17 @@ void main() {
     vec3 rim = rim_col * (fresnel * rim_str);
 
     vec3 lit = base * (ambient + u_light_color * ndotl) + vec3(spec) + rim + u_emissive + auto_emissive;
+
+    // Dynamic Heatseeker neon ball point-light illuminating nearby turf, walls & cars
+    if (u_ball_light_strength > 0.001) {
+        vec3 to_ball = u_ball_light_pos - v_world_pos;
+        float dist_sq = dot(to_ball, to_ball);
+        float atten = 1.0 / (1.0 + dist_sq * 0.0000016);
+        vec3 Lb = to_ball * inversesqrt(max(dist_sq, 1.0));
+        float ndotlb = max(dot(N, Lb), 0.0) * 0.78 + 0.22;
+        lit += (base * 0.85 + vec3(0.15)) * u_ball_light_color * (atten * ndotlb * u_ball_light_strength);
+    }
+
     frag_color = vec4(lit, u_alpha);
 }
 )GLSL";
@@ -488,9 +502,19 @@ void Renderer::DrawMeshTransform(const GpuMesh& mesh, const Mat4& model, const M
 
 void Renderer::DrawBallIndicators(const BallState& ball, const HeatseekerState& hs, const Mat4& view_proj) {
     const float ball_r = ball.is_beach_ball ? (cfg::BALL_RADIUS * 1.35f) : cfg::BALL_RADIUS;
-    const Vec3 base_col = hs.active
-                              ? Vec3::Lerp(Vec3{0.35f, 0.90f, 1.0f}, Vec3{1.0f, 0.25f, 0.72f}, hs.intensity)
-                              : (ball.is_beach_ball ? Vec3{1.00f, 0.86f, 0.24f} : Vec3{0.86f, 0.94f, 1.0f});
+    Vec3 base_col{0.86f, 0.94f, 1.0f};
+    if (hs.active) {
+        if (!hs.is_seeking) {
+            base_col = Vec3{0.96f, 0.98f, 1.00f};
+        } else {
+            const Vec3 team_col = (hs.target_team == Team::Orange)
+                                      ? Vec3{0.20f, 0.86f, 1.00f}
+                                      : Vec3{1.00f, 0.48f, 0.12f};
+            base_col = Vec3::Lerp(team_col, Vec3{1.00f, 0.15f, 0.80f}, std::clamp(hs.intensity, 0.0f, 1.0f));
+        }
+    } else if (ball.is_beach_ball) {
+        base_col = Vec3{1.00f, 0.86f, 0.24f};
+    }
 
     // 1. Floor projection circle (Z = 2.5 uu)
     {
@@ -680,6 +704,7 @@ void Renderer::RenderCarPreviewViewport(const CarLoadout& loadout,
     // Explicitly reset arena/pad/pattern/time uniforms so arena shader modes never leak into Car Builder previews
     world_shader_.SetInt("u_surface_mode", 0);
     world_shader_.SetFloat("u_time", 0.0f);
+    world_shader_.SetFloat("u_ball_light_strength", 0.0f);
     world_shader_.SetInt("u_is_car_body", 0);
     world_shader_.SetInt("u_has_decal", 0);
     world_shader_.SetInt("u_decal_tint_mode", 0);
@@ -794,6 +819,27 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
     world_shader_.SetVec3("u_light_color", pal.light_color);
     world_shader_.SetVec3("u_ambient_low", pal.ambient_low);
     world_shader_.SetVec3("u_ambient_high", pal.ambient_high);
+
+    const bool hide_ball_now =
+        (match.phase == MatchPhase::GoalScored) ||
+        (match.phase == MatchPhase::ReplayPlayback && snap.ball.is_exploded);
+    if (snap.heatseeker.active && !hide_ball_now) {
+        const float k = std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f);
+        Vec3 hs_neon{0.96f, 0.98f, 1.00f};
+        float hs_light_str = 0.78f;
+        if (snap.heatseeker.is_seeking) {
+            const Vec3 team_neon = (snap.heatseeker.target_team == Team::Orange)
+                                       ? Vec3{0.18f, 0.84f, 1.00f}
+                                       : Vec3{1.00f, 0.45f, 0.10f};
+            hs_neon = Vec3::Lerp(team_neon, Vec3{1.00f, 0.12f, 0.80f}, k);
+            hs_light_str = 1.05f + 0.85f * k;
+        }
+        world_shader_.SetVec3("u_ball_light_pos", snap.ball.pos);
+        world_shader_.SetVec3("u_ball_light_color", hs_neon);
+        world_shader_.SetFloat("u_ball_light_strength", hs_light_str);
+    } else {
+        world_shader_.SetFloat("u_ball_light_strength", 0.0f);
+    }
 
     // 1. Arena Floor, Per-Theme 3D Exterior Backdrop & Walls (opaque; Futura Garden walls drawn as glass after scenery)
     const Mat4 identity = Mat4::Identity();
@@ -972,13 +1018,19 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
             ball_tint = Vec3{0.58f, 0.90f, 1.0f};
             ball_emissive = Vec3{0.22f, 0.52f, 0.68f};
         } else if (snap.heatseeker.active) {
-            Vec3 cool_col = (snap.heatseeker.target_team == Team::Orange)
-                                ? Vec3{0.35f, 0.88f, 1.0f}
-                                : Vec3{1.0f, 0.55f, 0.18f};
-            Vec3 hot_col{1.0f, 0.20f, 0.72f};
-            float k = std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f);
-            ball_tint = Vec3::Lerp(cool_col, hot_col, k);
-            ball_emissive = Vec3::Lerp(cool_col * 0.25f, Vec3{0.95f, 0.25f, 0.70f}, k);
+            if (!snap.heatseeker.is_seeking) {
+                // Pure neon white glow before first player touch
+                ball_tint = Vec3{1.00f, 1.00f, 1.00f};
+                ball_emissive = Vec3{0.58f, 0.62f, 0.68f};
+            } else {
+                const Vec3 team_col = (snap.heatseeker.target_team == Team::Orange)
+                                          ? Vec3{0.18f, 0.86f, 1.00f}
+                                          : Vec3{1.00f, 0.46f, 0.10f};
+                const Vec3 hot_col{1.00f, 0.12f, 0.80f};
+                const float k = std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f);
+                ball_tint = Vec3::Lerp(team_col, hot_col, k);
+                ball_emissive = ball_tint * (0.72f + 0.55f * k);
+            }
         }
 
         const Mat4 ball_model = Mat4::FromTransform(snap.ball.pos, snap.ball.orient);
@@ -1018,6 +1070,26 @@ void Renderer::DrawScenePass(const PhysicsSnapshot& snap,
     // Circular Ball Indicators on floor & nearest wall/ceiling
     if (!hide_exploded_ball) {
         DrawBallIndicators(snap.ball, snap.heatseeker, view_proj);
+
+        // Heatseeker additive neon halo sphere around the glowing ball
+        if (snap.heatseeker.active && !snap.ball.is_frozen) {
+            const float k = snap.heatseeker.is_seeking ? std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f) : 0.0f;
+            Vec3 halo_col{0.92f, 0.96f, 1.00f};
+            float halo_alpha = 0.24f;
+            if (snap.heatseeker.is_seeking) {
+                const Vec3 team_col = (snap.heatseeker.target_team == Team::Orange)
+                                          ? Vec3{0.18f, 0.84f, 1.00f}
+                                          : Vec3{1.00f, 0.45f, 0.10f};
+                halo_col = Vec3::Lerp(team_col, Vec3{1.00f, 0.12f, 0.80f}, k);
+                halo_alpha = 0.28f + 0.18f * k;
+            }
+            const float pulse = 1.0f + 0.05f * std::sin(time_sec * (8.0f + 12.0f * k));
+            const float halo_r = cfg::BALL_RADIUS * (1.24f + 0.18f * k) * pulse;
+            gl::BlendFunc(GL_SRC_ALPHA, GL_ONE);
+            DrawMeshTransform(unit_sphere_, Mat4::FromTranslationScale(snap.ball.pos, {halo_r, halo_r, halo_r}),
+                              view_proj, halo_col, halo_col * 0.95f, halo_alpha);
+            gl::BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
     }
 
     // Car Ground Shadows (#2) — projected onto arena floor (Z = 2.0) with altitude fade
