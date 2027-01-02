@@ -278,6 +278,7 @@ bool GxRenderer::Initialize() noexcept {
     ok = ok && CompileDisplayList(mesh_gen::GenerateWheel(15.5f, 12.0f, 8), wheel_dl_, {1.0f, 1.0f, 1.0f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateBall(cfg::BALL_RADIUS, 2), ball_dl_, {1.0f, 1.0f, 1.0f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateBeachBall(cfg::BALL_RADIUS * 1.35f, 10, 14), beach_ball_dl_, {1.0f, 1.0f, 1.0f}, 255);
+    ok = ok && CompileDisplayList(mesh_gen::GenerateUnitSphere(2), halo_sphere_dl_, {1.0f, 1.0f, 1.0f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateBoostPadBase(8), pad_active_dl_, {1.0f, 0.78f, 0.18f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateBoostPadBase(8), pad_cooldown_dl_, {0.22f, 0.25f, 0.30f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateFlatRing(0.0f, 1.0f, 12), shadow_disc_dl_, {0.03f, 0.05f, 0.08f}, 140);
@@ -306,6 +307,7 @@ void GxRenderer::Shutdown() noexcept {
     wheel_dl_.Destroy();
     ball_dl_.Destroy();
     beach_ball_dl_.Destroy();
+    halo_sphere_dl_.Destroy();
     pad_active_dl_.Destroy();
     pad_cooldown_dl_.Destroy();
     shadow_disc_dl_.Destroy();
@@ -407,11 +409,11 @@ void GxRenderer::SetupLighting(const Mtx view_mtx, const PhysicsSnapshot& snap, 
         guVecMultiply(const_cast<f32(*)[4]>(view_mtx), &bpos, &vpos);
         const Vec3 nc = HeatseekerNeonColor(snap.heatseeker);
         const float k = snap.heatseeker.is_seeking ? std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f) : 0.0f;
-        const float str = snap.heatseeker.is_seeking ? (0.85f + 0.15f * k) : 0.72f;
+        const float str = snap.heatseeker.is_seeking ? 1.0f : 0.85f;
         GX_InitLightPos(&l2, vpos.x, vpos.y, vpos.z);
         GX_InitLightColor(&l2, GXColor{FloatToU8(nc.x * str), FloatToU8(nc.y * str), FloatToU8(nc.z * str), 255});
         GX_InitLightSpot(&l2, 0.0f, GX_SP_OFF);
-        GX_InitLightDistAttn(&l2, 1050.0f + 450.0f * k, 0.38f, GX_DA_MEDIUM);
+        GX_InitLightDistAttn(&l2, 1350.0f + 500.0f * k, 0.48f, GX_DA_MEDIUM);
         GX_LoadLightObj(&l2, GX_LIGHT2);
         light_mask |= GX_LIGHT2;
     }
@@ -792,8 +794,10 @@ void GxRenderer::UpdateParticles(float dt) noexcept {
 
 void GxRenderer::RenderParticles(const Camera& cam, const Mtx view,
                                  const PhysicsSnapshot& snap, bool hide_ball, float time_sec) noexcept {
-    const bool draw_hs_halo = (!hide_ball && snap.heatseeker.active && !snap.ball.is_frozen);
-    u32 active_n = draw_hs_halo ? 1u : 0u;
+    (void)snap;
+    (void)hide_ball;
+    (void)time_sec;
+    u32 active_n = 0;
     for (const auto& p : particles_) {
         if (p.active) ++active_n;
     }
@@ -816,27 +820,6 @@ void GxRenderer::RenderParticles(const Camera& cam, const Mtx view,
     GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
 
     GX_Begin(GX_QUADS, GX_VTXFMT1, static_cast<u16>(active_n * 4u));
-    if (draw_hs_halo) {
-        const float k = snap.heatseeker.is_seeking ? std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f) : 0.0f;
-        const Vec3 nc = HeatseekerNeonColor(snap.heatseeker);
-        const float pulse = 1.0f + 0.06f * std::sin(time_sec * (8.0f + 12.0f * k));
-        const float hs = (138.0f + 38.0f * k) * pulse;
-        const u8 ha = static_cast<u8>(snap.heatseeker.is_seeking ? (95 + static_cast<int>(65.0f * k)) : 80);
-        const u8 hr = FloatToU8(nc.x);
-        const u8 hg = FloatToU8(nc.y);
-        const u8 hb = FloatToU8(nc.z);
-        const Vec3 center = snap.ball.pos - fwd * (cfg::BALL_RADIUS * 0.35f);
-        const Vec3 rx = right * hs;
-        const Vec3 uy = up * hs;
-        const Vec3 v0 = center - rx - uy;
-        const Vec3 v1 = center + rx - uy;
-        const Vec3 v2 = center + rx + uy;
-        const Vec3 v3 = center - rx + uy;
-        GX_Position3f32(v0.x, v0.y, v0.z); GX_Color4u8(hr, hg, hb, ha);
-        GX_Position3f32(v1.x, v1.y, v1.z); GX_Color4u8(hr, hg, hb, ha);
-        GX_Position3f32(v2.x, v2.y, v2.z); GX_Color4u8(hr, hg, hb, ha);
-        GX_Position3f32(v3.x, v3.y, v3.z); GX_Color4u8(hr, hg, hb, ha);
-    }
     for (const auto& p : particles_) {
         if (!p.active) continue;
         const float frac = std::clamp(p.life / p.max_life, 0.0f, 1.0f);
@@ -1439,6 +1422,38 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         guMtxConcat(view, smodel, smv);
         GX_LoadPosMtxImm(smv, GX_PNMTX0);
         GX_CallDispList(shadow_disc_dl_.list_buf, shadow_disc_dl_.list_size);
+    }
+
+    // 3a. Heatseeker Smooth Spherical Additive Neon Glow (2 concentric shells -> zero square edges!)
+    if (!hide_ball && snap.heatseeker.active && !snap.ball.is_frozen && halo_sphere_dl_.list_buf) {
+        const float k = snap.heatseeker.is_seeking ? std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f) : 0.0f;
+        const Vec3 nc = HeatseekerNeonColor(snap.heatseeker);
+        const float pulse = 1.0f + 0.05f * std::sin(time_sec * (8.0f + 12.0f * k));
+        const u8 hr = FloatToU8(nc.x);
+        const u8 hg = FloatToU8(nc.y);
+        const u8 hb = FloatToU8(nc.z);
+        const u8 inner_a = static_cast<u8>(snap.heatseeker.is_seeking ? (72 + static_cast<int>(48.0f * k)) : 56);
+        const u8 outer_a = static_cast<u8>(snap.heatseeker.is_seeking ? (34 + static_cast<int>(30.0f * k)) : 26);
+
+        GX_SetCullMode(GX_CULL_FRONT);
+        GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_ONE, GX_LO_CLEAR);
+        GX_SetChanCtrl(GX_COLOR0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+        GX_SetChanCtrl(GX_ALPHA0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+
+        const float r_inner = cfg::BALL_RADIUS * (1.16f + 0.12f * k) * pulse;
+        const float r_outer = cfg::BALL_RADIUS * (1.36f + 0.22f * k) * pulse;
+        const float radii[2] = {r_inner, r_outer};
+        const u8 alphas[2] = {inner_a, outer_a};
+        for (int layer = 0; layer < 2; ++layer) {
+            const Mat4 hm4 = Mat4::FromTranslationScale(snap.ball.pos, {radii[layer], radii[layer], radii[layer]});
+            Mtx hmodel{}, hmv{};
+            Mat4ToGxMtx(hm4, hmodel);
+            guMtxConcat(view, hmodel, hmv);
+            SetTevTint(hr, hg, hb, alphas[layer]);
+            GX_LoadPosMtxImm(hmv, GX_PNMTX0);
+            GX_CallDispList(halo_sphere_dl_.list_buf, halo_sphere_dl_.list_size);
+        }
+        ResetTevTint();
     }
 
     // 3b. Additive 3D Billboard Particles + Heatseeker Neon Ball Halo

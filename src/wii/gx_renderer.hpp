@@ -86,6 +86,7 @@ private:
     GxDisplayListMesh wheel_dl_{};
     GxDisplayListMesh ball_dl_{};
     GxDisplayListMesh beach_ball_dl_{};
+    GxDisplayListMesh halo_sphere_dl_{};
     GxDisplayListMesh pad_active_dl_{};
     GxDisplayListMesh pad_cooldown_dl_{};
     GxDisplayListMesh shadow_disc_dl_{};
