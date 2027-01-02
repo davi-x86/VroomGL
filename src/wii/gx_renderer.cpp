@@ -67,6 +67,10 @@ constexpr Glyph5x7 kFont5x7[] = {
     {'/', {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10}},
     {'|', {0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
     {'.', {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C}},
+    {'<', {0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02}},
+    {'>', {0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08}},
+    {'(', {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02}},
+    {')', {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08}},
 };
 
 const u8* LookupGlyph(char c) noexcept {
@@ -87,8 +91,84 @@ inline void Mat4ToGxMtx(const Mat4& src, Mtx dst) noexcept {
     }
 }
 
+inline void MakeRigidNormalMtx(const Mtx view, const Quat& orient, Mtx dst) noexcept {
+    const Mat4 rot = Mat4::FromTransform(Vec3::Zero(), orient);
+    Mtx rm{};
+    Mat4ToGxMtx(rot, rm);
+    guMtxConcat(const_cast<f32(*)[4]>(view), rm, dst);
+}
+
 inline u8 FloatToU8(float v) noexcept {
     return static_cast<u8>(std::clamp(v * 255.0f, 0.0f, 255.0f));
+}
+
+struct RumbleItemVisual {
+    const char* name;
+    u8 r, g, b;
+};
+
+RumbleItemVisual GetRumbleVisual(RumbleItem item) noexcept {
+    switch (item) {
+    case RumbleItem::Plunger:       return {"PLUNGER",   215,  70, 250};
+    case RumbleItem::GrapplingHook: return {"GRAPPLE",    85, 195, 255};
+    case RumbleItem::Haymaker:      return {"HAYMAKER",  255,  65,  55};
+    case RumbleItem::Spikes:        return {"SPIKES",    220, 232, 248};
+    case RumbleItem::Magnetizer:    return {"MAGNET",    255, 190,  40};
+    case RumbleItem::Freeze:        return {"FREEZE",    105, 238, 255};
+    case RumbleItem::Swapper:       return {"SWAPPER",    55, 245, 145};
+    case RumbleItem::Disruptor:     return {"DISRUPTOR", 255,  82,  25};
+    case RumbleItem::Boot:          return {"BOOT",      245, 148,  55};
+    case RumbleItem::PowerHitter:   return {"POWER HIT", 255,  68, 200};
+    default:                        return {"NONE",      160, 175, 195};
+    }
+}
+
+const char* MenuModeName(GameMode mode) noexcept {
+    switch (mode) {
+    case GameMode::Soccar:     return "SOCCAR";
+    case GameMode::Rumble:     return "RUMBLE";
+    case GameMode::Heatseeker: return "HEATSEEKER";
+    case GameMode::BeachBall:  return "BEACH BALL";
+    case GameMode::FreePlay:   return "FREE PLAY";
+    default:                   return "SOCCAR";
+    }
+}
+
+const char* MenuModeDesc(GameMode mode) noexcept {
+    switch (mode) {
+    case GameMode::Soccar:     return "CLASSIC 5-MIN ROCKET SOCCAR";
+    case GameMode::Rumble:     return "10 POWER-UPS EVERY 10 SECONDS";
+    case GameMode::Heatseeker: return "HOMING BALL WITH SPEED ESCALATION";
+    case GameMode::BeachBall:  return "BIG CURVING BEACH BALL + LOW GRAV";
+    case GameMode::FreePlay:   return "UNLIMITED BOOST OPEN ARENA PRACTICE";
+    default:                   return "";
+    }
+}
+
+const char* MenuBotDiffName(BotDifficulty d) noexcept {
+    switch (d) {
+    case BotDifficulty::Bronze:        return "BRONZE";
+    case BotDifficulty::Silver:        return "SILVER";
+    case BotDifficulty::Gold:          return "GOLD";
+    case BotDifficulty::Platinum:      return "PLATINUM";
+    case BotDifficulty::Diamond:       return "DIAMOND";
+    case BotDifficulty::Champion:      return "CHAMPION";
+    case BotDifficulty::GrandChampion: return "GRAND CHAMP";
+    case BotDifficulty::SSL:           return "SSL";
+    default:                           return "GOLD";
+    }
+}
+
+Quat OrientAlong(const Vec3& dir) noexcept {
+    const Vec3 fwd = dir.NormalizedSafe(Vec3::UnitX());
+    const Vec3 ref_up = (std::fabs(fwd.z) < 0.92f) ? Vec3::UnitZ() : Vec3::UnitY();
+    const Vec3 left = ref_up.Cross(fwd).NormalizedSafe(Vec3::UnitY());
+    const Vec3 up = fwd.Cross(left).NormalizedSafe(Vec3::UnitZ());
+    const float yaw = std::atan2(fwd.y, fwd.x);
+    const float pitch = std::asin(std::clamp(-fwd.z, -1.0f, 1.0f));
+    const Vec3 ideal_left = Quat::FromEuler(0.0f, yaw, pitch).RotateVec(Vec3::UnitY());
+    const float roll = std::atan2(left.Dot(up), left.Dot(ideal_left));
+    return Quat::FromEuler(roll, yaw, pitch);
 }
 
 } // namespace
@@ -186,10 +266,22 @@ bool GxRenderer::Initialize() noexcept {
     ok = ok && CompileDisplayList(octane, car_orange_dl_, {1.0f, 0.44f, 0.10f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateWheel(15.5f, 12.0f, 8), wheel_dl_, {1.0f, 1.0f, 1.0f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateBall(cfg::BALL_RADIUS, 2), ball_dl_, {1.0f, 1.0f, 1.0f}, 255);
+    ok = ok && CompileDisplayList(mesh_gen::GenerateBeachBall(cfg::BALL_RADIUS * 1.35f, 10, 14), beach_ball_dl_, {1.0f, 1.0f, 1.0f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateBoostPadBase(8), pad_active_dl_, {1.0f, 0.78f, 0.18f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateBoostPadBase(8), pad_cooldown_dl_, {0.22f, 0.25f, 0.30f}, 255);
     ok = ok && CompileDisplayList(mesh_gen::GenerateFlatRing(0.0f, 1.0f, 12), shadow_disc_dl_, {0.03f, 0.05f, 0.08f}, 140);
-    ok = ok && CompileDisplayList(mesh_gen::GenerateFlatRing(0.84f, 1.0f, 18), ball_ring_dl_, {0.42f, 0.92f, 1.0f}, 220);
+    // White ring so TEV tint can color it for normal ball, Heatseeker, and Rumble auras!
+    ok = ok && CompileDisplayList(mesh_gen::GenerateFlatRing(0.84f, 1.0f, 18), ball_ring_dl_, {1.0f, 1.0f, 1.0f}, 235);
+
+    // Rumble 3D power-up tool Display Lists
+    ok = ok && CompileDisplayList(mesh_gen::GenerateRumbleSpikes(), rumble_spikes_dl_, {0.92f, 0.95f, 1.0f}, 255);
+    ok = ok && CompileDisplayList(mesh_gen::GenerateRumbleBoxingGlove(), rumble_glove_dl_, {1.0f, 1.0f, 1.0f}, 255);
+    ok = ok && CompileDisplayList(mesh_gen::GenerateRumbleBoot(), rumble_boot_dl_, {1.0f, 1.0f, 1.0f}, 255);
+    ok = ok && CompileDisplayList(mesh_gen::GenerateRumblePlunger(), rumble_plunger_dl_, {1.0f, 1.0f, 1.0f}, 255);
+    ok = ok && CompileDisplayList(mesh_gen::GenerateRumbleGrappleHook(), rumble_hook_dl_, {1.0f, 1.0f, 1.0f}, 255);
+    ok = ok && CompileDisplayList(mesh_gen::GenerateRumbleMagnet(), rumble_magnet_dl_, {1.0f, 1.0f, 1.0f}, 255);
+    ok = ok && CompileDisplayList(mesh_gen::GenerateRumbleIceCage(), rumble_ice_cage_dl_, {0.65f, 0.95f, 1.0f}, 255);
+    ok = ok && CompileDisplayList(mesh_gen::GenerateRumbleCable(6), rumble_cable_dl_, {1.0f, 1.0f, 1.0f}, 255);
 
     return ok;
 }
@@ -202,10 +294,19 @@ void GxRenderer::Shutdown() noexcept {
     car_orange_dl_.Destroy();
     wheel_dl_.Destroy();
     ball_dl_.Destroy();
+    beach_ball_dl_.Destroy();
     pad_active_dl_.Destroy();
     pad_cooldown_dl_.Destroy();
     shadow_disc_dl_.Destroy();
     ball_ring_dl_.Destroy();
+    rumble_spikes_dl_.Destroy();
+    rumble_glove_dl_.Destroy();
+    rumble_boot_dl_.Destroy();
+    rumble_plunger_dl_.Destroy();
+    rumble_hook_dl_.Destroy();
+    rumble_magnet_dl_.Destroy();
+    rumble_ice_cage_dl_.Destroy();
+    rumble_cable_dl_.Destroy();
     if (gp_fifo_) {
         std::free(gp_fifo_);
         gp_fifo_ = nullptr;
@@ -294,6 +395,18 @@ void GxRenderer::SetupLighting(const Mtx view_mtx) noexcept {
                    0, GX_DF_NONE, GX_AF_NONE);
 }
 
+void GxRenderer::SetTevTint(u8 r, u8 g, u8 b, u8 a) noexcept {
+    GX_SetTevColor(GX_TEVREG0, GXColor{r, g, b, a});
+    GX_SetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_RASC, GX_CC_C0, GX_CC_ZERO);
+    GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+    GX_SetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_RASA, GX_CA_A0, GX_CA_ZERO);
+    GX_SetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+}
+
+void GxRenderer::ResetTevTint() noexcept {
+    GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+}
+
 void GxRenderer::DrawMesh(const GxDisplayListMesh& dl, const Mtx model_view, const Mtx normal_mtx) noexcept {
     if (!dl.list_buf || dl.list_size == 0) {
         return;
@@ -301,6 +414,161 @@ void GxRenderer::DrawMesh(const GxDisplayListMesh& dl, const Mtx model_view, con
     GX_LoadPosMtxImm(const_cast<f32(*)[4]>(model_view), GX_PNMTX0);
     GX_LoadNrmMtxImm(const_cast<f32(*)[4]>(normal_mtx), GX_PNMTX0);
     GX_CallDispList(dl.list_buf, dl.list_size);
+}
+
+void GxRenderer::DrawRumbleEffects(const PhysicsSnapshot& snap, const MatchState& match,
+                                   const Mtx view, float time_sec) noexcept {
+    if (match.mode != GameMode::Rumble ||
+        (match.phase != MatchPhase::ActivePlay && match.phase != MatchPhase::ReplayPlayback)) {
+        return;
+    }
+    const RumbleState& r_state =
+        (match.phase == MatchPhase::ReplayPlayback) ? snap.rumble : match.rumble;
+
+    auto draw_cable = [&](const Vec3& a, const Vec3& b, float radius, u8 r, u8 g, u8 b_col) noexcept {
+        const Vec3 diff = b - a;
+        const float len = diff.Length();
+        if (len < 12.0f || !rumble_cable_dl_.list_buf) return;
+        const Quat q = OrientAlong(diff / len);
+        const Mat4 m = Mat4::FromTransform(a, q, {len, radius, radius});
+        Mtx model{}, mv{};
+        Mat4ToGxMtx(m, model);
+        guMtxConcat(const_cast<f32(*)[4]>(view), model, mv);
+        GX_SetChanCtrl(GX_COLOR0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+        SetTevTint(r, g, b_col, 255);
+        GX_LoadPosMtxImm(mv, GX_PNMTX0);
+        GX_CallDispList(rumble_cable_dl_.list_buf, rumble_cable_dl_.list_size);
+        ResetTevTint();
+        GX_SetChanCtrl(GX_COLOR0, GX_ENABLE, GX_SRC_REG, GX_SRC_VTX,
+                       GX_LIGHT0 | GX_LIGHT1, GX_DF_CLAMP, GX_AF_NONE);
+    };
+
+    auto draw_aura_ring = [&](const Vec3& pos, float radius, u8 r, u8 g, u8 b_col) noexcept {
+        if (!ball_ring_dl_.list_buf) return;
+        const Mat4 m = Mat4::FromTranslationScale(pos, {radius, radius, 1.0f});
+        Mtx model{}, mv{};
+        Mat4ToGxMtx(m, model);
+        guMtxConcat(const_cast<f32(*)[4]>(view), model, mv);
+        GX_SetCullMode(GX_CULL_NONE);
+        GX_SetChanCtrl(GX_COLOR0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+        SetTevTint(r, g, b_col, 255);
+        GX_LoadPosMtxImm(mv, GX_PNMTX0);
+        GX_CallDispList(ball_ring_dl_.list_buf, ball_ring_dl_.list_size);
+        ResetTevTint();
+        GX_SetChanCtrl(GX_COLOR0, GX_ENABLE, GX_SRC_REG, GX_SRC_VTX,
+                       GX_LIGHT0 | GX_LIGHT1, GX_DF_CLAMP, GX_AF_NONE);
+        GX_SetCullMode(GX_CULL_FRONT);
+    };
+
+    auto draw_tool = [&](const GxDisplayListMesh& dl, const Vec3& pos, const Quat& q, float scale) noexcept {
+        if (!dl.list_buf) return;
+        const Mat4 m = Mat4::FromTransform(pos, q, {scale, scale, scale});
+        Mtx model{}, mv{}, nrm{};
+        Mat4ToGxMtx(m, model);
+        guMtxConcat(const_cast<f32(*)[4]>(view), model, mv);
+        MakeRigidNormalMtx(view, q, nrm);
+        DrawMesh(dl, mv, nrm);
+    };
+
+    const uint8_t count = std::min<uint8_t>(snap.num_cars, cfg::MAX_CARS);
+    for (uint8_t i = 0; i < count; ++i) {
+        const CarState& car = snap.cars[i];
+        const RumbleCarSlot& slot = r_state.slots[i];
+        const Mat3 basis = car.orient.ToMat3();
+        const Vec3 car_fwd = basis.Forward();
+        const Vec3 car_front = car.pos + car_fwd * 60.0f + basis.Up() * 14.0f;
+
+        if (!car.is_demolished) {
+            if (car.power_hitter_active) {
+                const float pulse = 1.0f + 0.14f * std::sin(time_sec * 16.0f);
+                draw_aura_ring(car.pos + Vec3{0.0f, 0.0f, 14.0f}, 118.0f * pulse, 255, 62, 200);
+            }
+            if (car.disruptor_active) {
+                const float pulse = 1.0f + 0.18f * std::sin(time_sec * 22.0f);
+                draw_aura_ring(car.pos + Vec3{0.0f, 0.0f, 18.0f}, 110.0f * pulse, 255, 72, 20);
+            }
+        }
+
+        // 1. Continuous active items
+        if (slot.item_active) {
+            RumbleItem active = slot.active_item;
+            if (active == RumbleItem::None) {
+                if (slot.target_car_id == -2) active = RumbleItem::Magnetizer;
+                else if (slot.target_car_id >= 0) active = RumbleItem::Disruptor;
+            }
+
+            if (active == RumbleItem::Plunger) {
+                const Vec3 to_ball = snap.ball.pos - car_front;
+                const float dist = to_ball.Length();
+                const Vec3 dir = (dist > 1e-3f) ? (to_ball / dist) : car_fwd;
+                const Vec3 cup_pos = snap.ball.pos - dir * (cfg::BALL_RADIUS + 10.0f);
+                draw_cable(car_front, cup_pos, 4.2f, 215, 64, 245);
+                draw_tool(rumble_plunger_dl_, cup_pos, OrientAlong(dir), 1.35f);
+            } else if (active == RumbleItem::GrapplingHook) {
+                const Vec3 to_ball = snap.ball.pos - car_front;
+                const float dist = to_ball.Length();
+                const Vec3 dir = (dist > 1e-3f) ? (to_ball / dist) : car_fwd;
+                const Vec3 hook_pos = snap.ball.pos - dir * (cfg::BALL_RADIUS + 12.0f);
+                draw_cable(car_front, hook_pos, 3.8f, 88, 195, 255);
+                draw_tool(rumble_hook_dl_, hook_pos, OrientAlong(dir), 1.35f);
+            } else if (active == RumbleItem::Magnetizer) {
+                const Vec3 mag_pos = car.pos + Vec3{0.0f, 0.0f, 68.0f + 6.0f * std::sin(time_sec * 10.0f)};
+                const Vec3 to_ball = snap.ball.pos - mag_pos;
+                draw_tool(rumble_magnet_dl_, mag_pos, OrientAlong(to_ball), 1.35f);
+                const float pulse = 1.0f + 0.16f * std::sin(time_sec * 14.0f);
+                draw_aura_ring(car.pos + Vec3{0.0f, 0.0f, 14.0f}, 150.0f * pulse, 255, 190, 38);
+                if (to_ball.Length() < 1600.0f && !snap.ball.is_frozen) {
+                    draw_cable(mag_pos, snap.ball.pos, 2.8f + 1.2f * std::sin(time_sec * 18.0f), 255, 198, 48);
+                }
+            } else if (active == RumbleItem::Disruptor && slot.target_car_id >= 0 &&
+                       slot.target_car_id < static_cast<int8_t>(count)) {
+                const float age = 5.0f - slot.item_active_timer;
+                if (age < 0.45f) {
+                    draw_cable(car_front, snap.cars[static_cast<size_t>(slot.target_car_id)].pos + Vec3{0, 0, 20},
+                               4.5f, 255, 76, 20);
+                }
+            }
+        }
+
+        // 2. Instant power-up 3D animations (Haymaker glove, Boot kick, Swapper beam, Freeze burst)
+        if (slot.fx_timer > 0.0f && slot.fx_item != RumbleItem::None) {
+            const float dur = std::max(0.05f, slot.fx_duration);
+            const float p = std::clamp(1.0f - (slot.fx_timer / dur), 0.0f, 1.0f);
+            const float ext = (p < 0.40f) ? (p / 0.40f) : std::max(0.0f, 1.0f - (p - 0.40f) / 0.60f);
+
+            if (slot.fx_item == RumbleItem::Haymaker) {
+                const Vec3 to_tgt = slot.fx_target_pos - car_front;
+                const float full_dist = std::min(to_tgt.Length(), 1450.0f);
+                const Vec3 dir = to_tgt.NormalizedSafe(car_fwd);
+                const Vec3 glove_pos = car_front + dir * (full_dist * ext);
+                draw_cable(car_front, glove_pos, 5.5f, 190, 200, 218);
+                draw_tool(rumble_glove_dl_, glove_pos, OrientAlong(dir), 1.85f);
+            } else if (slot.fx_item == RumbleItem::Boot) {
+                Vec3 target = slot.fx_target_pos;
+                if (slot.fx_target_car_id >= 0 && slot.fx_target_car_id < static_cast<int8_t>(count)) {
+                    target = snap.cars[static_cast<size_t>(slot.fx_target_car_id)].pos + Vec3{0, 0, 20};
+                }
+                const Vec3 to_tgt = target - car_front;
+                const float full_dist = std::min(to_tgt.Length(), 1650.0f);
+                const Vec3 dir = to_tgt.NormalizedSafe(car_fwd);
+                const Vec3 boot_pos = car_front + dir * (full_dist * ext);
+                draw_cable(car_front, boot_pos, 5.0f, 180, 185, 198);
+                draw_tool(rumble_boot_dl_, boot_pos, OrientAlong(dir), 1.85f);
+            } else if (slot.fx_item == RumbleItem::Swapper) {
+                Vec3 other_pos = slot.fx_target_pos;
+                if (slot.fx_target_car_id >= 0 && slot.fx_target_car_id < static_cast<int8_t>(count)) {
+                    other_pos = snap.cars[static_cast<size_t>(slot.fx_target_car_id)].pos + Vec3{0, 0, 20};
+                }
+                draw_cable(car.pos + Vec3{0, 0, 20}, other_pos, 6.0f * (1.0f - p), 48, 245, 148);
+                const float ring_r = 90.0f + 160.0f * p;
+                draw_aura_ring(car.pos + Vec3{0, 0, 14}, ring_r, 48, 245, 148);
+                draw_aura_ring(other_pos, ring_r, 48, 245, 148);
+            } else if (slot.fx_item == RumbleItem::Freeze) {
+                const float ring_r = 120.0f + 210.0f * p;
+                draw_aura_ring(slot.fx_target_pos, ring_r, 108, 235, 255);
+            }
+        }
+    }
 }
 
 void GxRenderer::DrawFlatQuad2D(float x, float y, float w, float h, u8 r, u8 g, u8 b, u8 a) noexcept {
@@ -314,7 +582,6 @@ void GxRenderer::DrawFlatQuad2D(float x, float y, float w, float h, u8 r, u8 g, 
 
 void GxRenderer::DrawText2D(float x, float y, float scale, const char* text, u8 r, u8 g, u8 b, u8 a) noexcept {
     if (!text) return;
-    // Count lit pixels so the entire string renders in ONE batched GX_Begin(GX_QUADS) draw call!
     u32 total_quads = 0;
     for (const char* p = text; *p; ++p) {
         if (const u8* rows = LookupGlyph(*p)) {
@@ -393,7 +660,6 @@ void GxRenderer::SpawnParticle(const Vec3& pos, const Vec3& vel, float size, flo
 }
 
 void GxRenderer::EmitStepEvents(const PhysicsSnapshot& snap, const StepEvents& ev) noexcept {
-    // Ball hit sparks
     if (ev.num_ball_touches > 0) {
         const int burst = std::clamp(static_cast<int>(ev.ball_touches[0].impulse_mag / 900.0f), 8, 18);
         for (int k = 0; k < burst; ++k) {
@@ -406,7 +672,6 @@ void GxRenderer::EmitStepEvents(const PhysicsSnapshot& snap, const StepEvents& e
         }
     }
 
-    // Demo explosion
     for (uint8_t i = 0; i < ev.num_demos; ++i) {
         const uint8_t vid = ev.demos[i].victim_id;
         const Vec3 origin = (vid < snap.num_cars) ? snap.cars[vid].pos : snap.ball.pos;
@@ -419,7 +684,6 @@ void GxRenderer::EmitStepEvents(const PhysicsSnapshot& snap, const StepEvents& e
         }
     }
 
-    // Goal explosion
     if (ev.goal_scored) {
         const bool blue = (ev.scoring_team == Team::Blue);
         for (int k = 0; k < 72; ++k) {
@@ -436,7 +700,7 @@ void GxRenderer::EmitStepEvents(const PhysicsSnapshot& snap, const StepEvents& e
     }
 }
 
-void GxRenderer::EmitCarEffects(const PhysicsSnapshot& snap, float dt) noexcept {
+void GxRenderer::EmitCarEffects(const PhysicsSnapshot& snap, const MatchState& match, float dt) noexcept {
     (void)dt;
     for (uint8_t i = 0; i < snap.num_cars && i < cfg::MAX_CARS; ++i) {
         const CarState& car = snap.cars[i];
@@ -450,9 +714,10 @@ void GxRenderer::EmitCarEffects(const PhysicsSnapshot& snap, float dt) noexcept 
             const Vec3 nozzle = car.pos + back * 54.0f + up * 12.0f;
             for (int k = 0; k < 2; ++k) {
                 Vec3 jitter{(NextRand01() - 0.5f) * 140.0f, (NextRand01() - 0.5f) * 140.0f, (NextRand01() - 0.5f) * 90.0f};
+                const bool disrupt = car.disruptor_active;
                 SpawnParticle(nozzle, back * (480.0f + NextRand01() * 260.0f) + jitter,
                               18.0f + NextRand01() * 12.0f, 0.16f + NextRand01() * 0.10f,
-                              255, (k == 0) ? 165 : 225, (k == 0) ? 35 : 95);
+                              255, disrupt ? 70 : ((k == 0) ? 165 : 225), disrupt ? 20 : ((k == 0) ? 35 : 95));
             }
         } else if (car.is_supersonic && NextRand01() < 0.45f) {
             const Mat3 basis = car.orient.ToMat3();
@@ -460,6 +725,27 @@ void GxRenderer::EmitCarEffects(const PhysicsSnapshot& snap, float dt) noexcept 
             const bool blue = (car.team == Team::Blue);
             SpawnParticle(car.pos + back * 46.0f + Vec3{0.0f, 0.0f, 10.0f}, back * 180.0f,
                           14.0f, 0.18f, blue ? 75 : 255, blue ? 210 : 155, blue ? 255 : 45);
+        }
+    }
+
+    // Heatseeker homing ball trail (color escalates from Cyan/Orange -> Hot Magenta!)
+    const bool hide_ball =
+        (match.phase == MatchPhase::GoalScored) ||
+        (match.phase == MatchPhase::ReplayPlayback && snap.ball.is_exploded);
+    if (!hide_ball && snap.heatseeker.active && snap.ball.vel.LengthSq() > 400.0f * 400.0f) {
+        const float k = std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f);
+        const Vec3 cool = (snap.heatseeker.target_team == Team::Orange)
+                              ? Vec3{0.28f, 0.88f, 1.0f}
+                              : Vec3{1.0f, 0.55f, 0.18f};
+        const Vec3 col = Vec3::Lerp(cool, Vec3{1.0f, 0.18f, 0.72f}, k);
+        const Vec3 dir = snap.ball.vel.NormalizedSafe(Vec3::UnitY());
+        const int count = (k > 0.45f) ? 2 : 1;
+        for (int c = 0; c < count; ++c) {
+            Vec3 jitter{(NextRand01() - 0.5f) * 50.0f, (NextRand01() - 0.5f) * 50.0f, (NextRand01() - 0.5f) * 50.0f};
+            SpawnParticle(snap.ball.pos - dir * (cfg::BALL_RADIUS * 0.75f) + jitter,
+                          -dir * (180.0f + 220.0f * k),
+                          26.0f + 22.0f * k, 0.22f + 0.18f * k,
+                          FloatToU8(col.x), FloatToU8(col.y), FloatToU8(col.z));
         }
     }
 }
@@ -537,6 +823,7 @@ void GxRenderer::DrawHud(const PhysicsSnapshot& snap, const MatchState& match,
     GX_SetCullMode(GX_CULL_NONE);
     GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
     GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+    ResetTevTint();
 
     GX_ClearVtxDesc();
     GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
@@ -572,11 +859,36 @@ void GxRenderer::DrawHud(const PhysicsSnapshot& snap, const MatchState& match,
         }
     }
 
+    // 1b. Heatseeker Intensity & Speed Bar beneath Scoreboard
+    if (match.mode == GameMode::Heatseeker && match.phase == MatchPhase::ActivePlay) {
+        const f32 hs_w = 184.0f;
+        const f32 hs_x = (w - hs_w) * 0.5f;
+        const f32 hs_y = sb_y + sb_h + 4.0f;
+        DrawFlatQuad2D(hs_x, hs_y, hs_w, 20.0f, 10, 16, 28, 205);
+        const float k = std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f);
+        const Vec3 cool = (snap.heatseeker.target_team == Team::Orange)
+                              ? Vec3{0.25f, 0.85f, 1.0f}
+                              : Vec3{1.0f, 0.55f, 0.18f};
+        const Vec3 col = Vec3::Lerp(cool, Vec3{1.0f, 0.18f, 0.72f}, k);
+        if (snap.heatseeker.active) {
+            DrawFlatQuad2D(hs_x + 4.0f, hs_y + 14.0f, (hs_w - 8.0f) * std::max(0.12f, k), 4.0f,
+                           FloatToU8(col.x), FloatToU8(col.y), FloatToU8(col.z), 240);
+            const int kmh = static_cast<int>(std::round(snap.ball.vel.Length() * 0.036f));
+            std::snprintf(buf, sizeof(buf), "SEEK %d KMH", kmh);
+            DrawTextCentered2D(w * 0.5f, hs_y + 3.0f, 1.35f, buf,
+                               FloatToU8(col.x), FloatToU8(col.y), FloatToU8(col.z));
+        } else {
+            DrawTextCentered2D(w * 0.5f, hs_y + 5.0f, 1.35f, "TOUCH TO SEEK", 185, 225, 255);
+        }
+    }
+
     // 2. Top-left Mode & Controls Badge + Top-right live FPS readout
     if (mode_label && mode_label[0] != '\0') {
-        DrawFlatQuad2D(18.0f, 14.0f, 178.0f, 34.0f, 10, 16, 28, 195);
-        DrawText2D(24.0f, 19.0f, 1.5f, mode_label, 120, 225, 255);
-        DrawText2D(24.0f, 33.0f, 1.2f, "DPAD: MODE/BOT", 190, 205, 225);
+        DrawFlatQuad2D(18.0f, 14.0f, 182.0f, 34.0f, 10, 16, 28, 195);
+        DrawText2D(24.0f, 19.0f, 1.45f, mode_label, 120, 225, 255);
+        DrawText2D(24.0f, 33.0f, 1.15f,
+                   (match.mode == GameMode::FreePlay) ? "DPAD: BALL  +: MENU" : "START/+: PAUSE",
+                   190, 205, 225);
     }
     {
         static u64 prev_ticks = 0;
@@ -614,14 +926,15 @@ void GxRenderer::DrawHud(const PhysicsSnapshot& snap, const MatchState& match,
         DrawTextCentered2D(w * 0.5f, h - 46.0f, 2.0f, "REPLAY  A: SKIP", 255, 95, 95);
     } else if (match.phase == MatchPhase::MatchOver) {
         const bool blue_won = (match.blue_score >= match.orange_score);
-        DrawFlatQuad2D(w * 0.5f - 180.0f, h * 0.32f, 360.0f, 64.0f, 8, 14, 24, 230);
-        DrawTextCentered2D(w * 0.5f, h * 0.32f + 10.0f, 3.2f,
+        DrawFlatQuad2D(w * 0.5f - 190.0f, h * 0.31f, 380.0f, 80.0f, 8, 14, 24, 232);
+        DrawTextCentered2D(w * 0.5f, h * 0.31f + 10.0f, 3.2f,
                            blue_won ? "BLUE WINS!" : "ORANGE WINS!",
                            blue_won ? 70 : 255, blue_won ? 185 : 145, blue_won ? 255 : 40);
-        DrawTextCentered2D(w * 0.5f, h * 0.32f + 42.0f, 1.8f, "START/PLUS: REMATCH", 230, 240, 255);
+        DrawTextCentered2D(w * 0.5f, h * 0.31f + 44.0f, 1.65f, "A/START: REMATCH", 120, 240, 175);
+        DrawTextCentered2D(w * 0.5f, h * 0.31f + 62.0f, 1.45f, "B: MAIN MENU", 205, 220, 240);
     }
 
-    // 4. Local Car Boost Bar + Ball Cam Badge
+    // 4. Local Car Boost Bar, Ball Cam Badge & Rumble Power-Up Widget
     if (match.phase != MatchPhase::ReplayPlayback && human_car_id < snap.num_cars) {
         const CarState& car = snap.cars[human_car_id];
         const f32 bw = 164.0f;
@@ -640,6 +953,190 @@ void GxRenderer::DrawHud(const PhysicsSnapshot& snap, const MatchState& match,
         DrawTextCentered2D(cx + 57.0f, cy + 5.0f, 1.7f,
                            ball_cam ? "BALL CAM" : "CAR CAM",
                            ball_cam ? 65 : 210, ball_cam ? 220 : 215, 255);
+
+        // Rumble Power-Up HUD Card (above Ball Cam badge)
+        if (match.mode == GameMode::Rumble && human_car_id < cfg::MAX_CARS) {
+            const RumbleCarSlot& slot = match.rumble.slots[human_car_id];
+            const f32 rw = 166.0f;
+            const f32 rh = 44.0f;
+            const f32 rx = 24.0f;
+            const f32 ry = cy - rh - 8.0f;
+            DrawFlatQuad2D(rx, ry, rw, rh, 10, 18, 32, 225);
+
+            if (slot.item_active && slot.active_item != RumbleItem::None) {
+                const RumbleItemVisual vis = GetRumbleVisual(slot.active_item);
+                DrawFlatQuad2D(rx, ry, 5.0f, rh, vis.r, vis.g, vis.b, 255);
+                DrawText2D(rx + 10.0f, ry + 6.0f, 1.75f, vis.name, vis.r, vis.g, vis.b);
+                std::snprintf(buf, sizeof(buf), "ACTIVE %.1fS", std::max(0.0f, slot.item_active_timer));
+                DrawText2D(rx + 10.0f, ry + 25.0f, 1.3f, buf, 235, 245, 255);
+            } else if (slot.held_item != RumbleItem::None) {
+                const RumbleItemVisual vis = GetRumbleVisual(slot.held_item);
+                DrawFlatQuad2D(rx, ry, 5.0f, rh, vis.r, vis.g, vis.b, 255);
+                DrawText2D(rx + 10.0f, ry + 6.0f, 1.85f, vis.name, vis.r, vis.g, vis.b);
+                DrawText2D(rx + 10.0f, ry + 26.0f, 1.25f, "UP/C-STICK/ZR: USE", 225, 235, 245);
+            } else {
+                const float pct = std::clamp(1.0f - (slot.recharge_timer / cfg::RUMBLE_RECHARGE_SECONDS), 0.0f, 1.0f);
+                DrawFlatQuad2D(rx + 8.0f, ry + 30.0f, (rw - 16.0f), 8.0f, 28, 38, 56, 220);
+                DrawFlatQuad2D(rx + 8.0f, ry + 30.0f, (rw - 16.0f) * pct, 8.0f, 95, 195, 255, 245);
+                const int sec = std::max(1, static_cast<int>(std::ceil(slot.recharge_timer)));
+                std::snprintf(buf, sizeof(buf), "POWER-UP %dS", sec);
+                DrawText2D(rx + 10.0f, ry + 9.0f, 1.55f, buf, 180, 210, 235);
+            }
+        }
+    }
+
+    // Restore 3D vertex descriptor
+    GX_ClearVtxDesc();
+    GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+    GX_SetVtxDesc(GX_VA_NRM, GX_DIRECT);
+    GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+}
+
+void GxRenderer::DrawMenuOverlay(const WiiMenuState& menu, const MatchState& match, float time_sec) noexcept {
+    if (menu.screen == WiiMenuScreen::None) {
+        return;
+    }
+
+    const f32 w = static_cast<f32>(ScreenWidth());
+    const f32 h = static_cast<f32>(ScreenHeight());
+
+    Mtx44 ortho{};
+    guOrtho(ortho, 0.0f, h, 0.0f, w, 0.0f, 10.0f);
+    GX_LoadProjectionMtx(ortho, GX_ORTHOGRAPHIC);
+
+    Mtx id{};
+    guMtxIdentity(id);
+    GX_LoadPosMtxImm(id, GX_PNMTX0);
+    GX_SetCurrentMtx(GX_PNMTX0);
+
+    GX_SetZMode(GX_FALSE, GX_ALWAYS, GX_FALSE);
+    GX_SetCullMode(GX_CULL_NONE);
+    GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+    GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+    ResetTevTint();
+
+    GX_ClearVtxDesc();
+    GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+    GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+
+    const float pulse = 0.5f + 0.5f * std::sin(time_sec * 6.0f);
+    char buf[64]{};
+
+    if (menu.screen == WiiMenuScreen::MainMenu) {
+        // Subtle vignette so the live 3D arena stays crisp behind the menu
+        DrawFlatQuad2D(0.0f, 0.0f, w, h, 4, 10, 22, 105);
+
+        // Top Title Header Banner
+        const f32 hdr_w = 400.0f;
+        const f32 hdr_x = (w - hdr_w) * 0.5f;
+        DrawFlatQuad2D(hdr_x, 22.0f, hdr_w, 66.0f, 8, 16, 32, 228);
+        DrawFlatQuad2D(hdr_x, 22.0f, hdr_w * 0.5f, 4.0f, 38, 150, 255, 255);
+        DrawFlatQuad2D(hdr_x + hdr_w * 0.5f, 22.0f, hdr_w * 0.5f, 4.0f, 255, 130, 32, 255);
+        DrawTextCentered2D(w * 0.5f, 33.0f, 4.2f, "VROOMGX", 240, 248, 255);
+        DrawTextCentered2D(w * 0.5f, 70.0f, 1.45f, "NINTENDO WII NATIVE GX EDITION", 115, 210, 255);
+
+        // Central Menu Card
+        const f32 cw = 400.0f;
+        const f32 ch = 278.0f;
+        const f32 cx = (w - cw) * 0.5f;
+        const f32 cy = 112.0f;
+        DrawFlatQuad2D(cx, cy, cw, ch, 8, 15, 28, 224);
+        DrawFlatQuad2D(cx, cy, cw, 3.0f, 60, 175, 255, 240);
+        DrawFlatQuad2D(cx, cy + ch - 3.0f, cw, 3.0f, 255, 132, 36, 240);
+
+        const bool is_freeplay = (menu.mode == GameMode::FreePlay);
+        for (int row = 0; row < 5; ++row) {
+            const f32 ry = cy + 18.0f + static_cast<f32>(row) * 44.0f;
+            const bool sel = (menu.cursor == row);
+            if (sel) {
+                const u8 hi_a = static_cast<u8>(180 + static_cast<int>(55.0f * pulse));
+                if (row == 0) {
+                    DrawFlatQuad2D(cx + 18.0f, ry, cw - 36.0f, 36.0f, 26, 130, 235, hi_a);
+                } else if (row == 4) {
+                    DrawFlatQuad2D(cx + 18.0f, ry, cw - 36.0f, 36.0f, 175, 45, 45, hi_a);
+                } else {
+                    DrawFlatQuad2D(cx + 18.0f, ry, cw - 36.0f, 36.0f, 26, 72, 136, hi_a);
+                }
+                DrawFlatQuad2D(cx + 18.0f, ry, 5.0f, 36.0f, 255, 215, 70, 255);
+            } else {
+                DrawFlatQuad2D(cx + 18.0f, ry, cw - 36.0f, 36.0f, 16, 26, 46, 165);
+            }
+
+            const u8 tr = sel ? 255 : 195;
+            const u8 tg = sel ? 255 : 210;
+            const u8 tb = sel ? 255 : 230;
+
+            if (row == 0) {
+                DrawTextCentered2D(w * 0.5f, ry + 10.0f, 2.35f,
+                                   sel ? "> PLAY MATCH <" : "PLAY MATCH",
+                                   sel ? 255 : 120, sel ? 245 : 230, sel ? 130 : 255);
+            } else if (row == 1) {
+                DrawText2D(cx + 32.0f, ry + 11.0f, 1.95f, "MODE", tr, tg, tb);
+                std::snprintf(buf, sizeof(buf), "< %s >", MenuModeName(menu.mode));
+                DrawText2D(cx + 182.0f, ry + 11.0f, 1.95f, buf,
+                           sel ? 255 : 115, sel ? 225 : 220, sel ? 95 : 255);
+            } else if (row == 2) {
+                DrawText2D(cx + 32.0f, ry + 11.0f, 1.95f, "TEAMS", tr, tg, tb);
+                if (is_freeplay) {
+                    DrawText2D(cx + 182.0f, ry + 11.0f, 1.95f, "SOLO", 130, 145, 165);
+                } else {
+                    std::snprintf(buf, sizeof(buf), "< %dV%d >", menu.team_size, menu.team_size);
+                    DrawText2D(cx + 182.0f, ry + 11.0f, 1.95f, buf,
+                               sel ? 255 : 115, sel ? 225 : 220, sel ? 95 : 255);
+                }
+            } else if (row == 3) {
+                DrawText2D(cx + 32.0f, ry + 11.0f, 1.95f, "BOT SKILL", tr, tg, tb);
+                if (is_freeplay) {
+                    DrawText2D(cx + 182.0f, ry + 11.0f, 1.95f, "NONE", 130, 145, 165);
+                } else {
+                    std::snprintf(buf, sizeof(buf), "< %s >", MenuBotDiffName(menu.bot_diff));
+                    DrawText2D(cx + 182.0f, ry + 11.0f, 1.75f, buf,
+                               sel ? 255 : 255, sel ? 225 : 175, sel ? 95 : 85);
+                }
+            } else {
+                DrawTextCentered2D(w * 0.5f, ry + 11.0f, 1.9f, "QUIT TO LOADER",
+                                   sel ? 255 : 225, sel ? 235 : 120, sel ? 235 : 120);
+            }
+        }
+
+        // Mode description inside card footer
+        DrawTextCentered2D(w * 0.5f, cy + ch - 26.0f, 1.45f, MenuModeDesc(menu.mode), 145, 225, 255);
+
+        // Controls Help Strip at bottom
+        DrawFlatQuad2D(40.0f, h - 46.0f, w - 80.0f, 28.0f, 8, 15, 28, 215);
+        DrawTextCentered2D(w * 0.5f, h - 38.0f, 1.45f,
+                           "UP/DOWN: MOVE   LEFT/RIGHT: CHANGE   A/START: GO",
+                           215, 230, 245);
+    } else if (menu.screen == WiiMenuScreen::PauseMenu) {
+        DrawFlatQuad2D(0.0f, 0.0f, w, h, 4, 8, 18, 155);
+
+        const f32 pw = 320.0f;
+        const f32 ph = 216.0f;
+        const f32 px = (w - pw) * 0.5f;
+        const f32 py = (h - ph) * 0.5f;
+        DrawFlatQuad2D(px, py, pw, ph, 10, 18, 34, 238);
+        DrawFlatQuad2D(px, py, pw, 4.0f, 65, 195, 255, 255);
+        DrawTextCentered2D(w * 0.5f, py + 16.0f, 3.0f, "PAUSED", 245, 250, 255);
+
+        const char* labels[3] = {
+            "RESUME",
+            (match.mode == GameMode::FreePlay) ? "RESET BALL" : "RESTART MATCH",
+            "MAIN MENU"
+        };
+        for (int row = 0; row < 3; ++row) {
+            const f32 ry = py + 62.0f + static_cast<f32>(row) * 42.0f;
+            const bool sel = (menu.cursor == row);
+            if (sel) {
+                DrawFlatQuad2D(px + 20.0f, ry, pw - 40.0f, 34.0f, 30, 115, 220, 230);
+                DrawFlatQuad2D(px + 20.0f, ry, 5.0f, 34.0f, 255, 215, 70, 255);
+            } else {
+                DrawFlatQuad2D(px + 20.0f, ry, pw - 40.0f, 34.0f, 18, 30, 52, 180);
+            }
+            DrawTextCentered2D(w * 0.5f, ry + 10.0f, 1.95f, labels[row],
+                               sel ? 255 : 200, sel ? 255 : 215, sel ? 255 : 235);
+        }
+
+        DrawTextCentered2D(w * 0.5f, py + ph - 22.0f, 1.35f, "A: SELECT   B/START: RESUME", 165, 210, 240);
     }
 
     // Restore 3D vertex descriptor
@@ -655,12 +1152,15 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
                              const std::array<BoostPadState, cfg::NUM_BOOST_PADS>& pads,
                              uint8_t human_car_id,
                              const char* mode_label,
-                             float time_sec) noexcept {
+                             float time_sec,
+                             const WiiMenuState& menu) noexcept {
     if (!rmode_) {
         return;
     }
 
-    const float dt = (last_time_ > 0.0f) ? std::clamp(time_sec - last_time_, 0.0f, 0.05f) : (1.0f / 60.0f);
+    const bool paused = (menu.screen == WiiMenuScreen::PauseMenu);
+    const float dt = paused ? 0.0f
+                            : ((last_time_ > 0.0f) ? std::clamp(time_sec - last_time_, 0.0f, 0.05f) : (1.0f / 60.0f));
     last_time_ = time_sec;
 
     const f32 aspect = (CONF_GetAspectRatio() == CONF_ASPECT_16_9) ? (16.0f / 9.0f) : (4.0f / 3.0f);
@@ -683,7 +1183,7 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
     GX_SetNumTexGens(0);
     GX_SetNumTevStages(1);
     GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
-    GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+    ResetTevTint();
     GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
 
     GX_ClearVtxDesc();
@@ -699,14 +1199,14 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
 
     SetupLighting(view);
 
-    // 1. Arena Floor (rigid view matrix is already orthonormal -> no guMtxInvXpose needed!)
+    // 1. Arena Floor
     GX_SetCullMode(GX_CULL_NONE);
     DrawMesh(arena_floor_dl_, view, view);
 
     // 2. Opaque 3D Objects (CCW front -> GX_CULL_FRONT in Wii GX)
     GX_SetCullMode(GX_CULL_FRONT);
 
-    // 2a0. Arena Walls (opaque + culled from outside = zero alpha overdraw when looking up!)
+    // 2a0. Arena Walls
     DrawMesh(arena_walls_dl_, view, view);
 
     // 2a. Boost Pads (frustum back-plane culled + single normal matrix upload!)
@@ -729,7 +1229,7 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         }
     }
 
-    // 2b. Ball (orthonormal rigid transform -> mv is its own normal matrix!)
+    // 2b. Ball (normal / Beach Ball + TEV hardware tint for Freeze / Heatseeker!)
     const bool hide_ball =
         (match.phase == MatchPhase::GoalScored) ||
         (match.phase == MatchPhase::ReplayPlayback && snap.ball.is_exploded);
@@ -738,10 +1238,38 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         Mtx bmodel{}, bmv{};
         Mat4ToGxMtx(bm4, bmodel);
         guMtxConcat(view, bmodel, bmv);
-        DrawMesh(ball_dl_, bmv, bmv);
+
+        bool tinted = false;
+        if (snap.ball.is_frozen) {
+            SetTevTint(145, 232, 255, 255);
+            tinted = true;
+        } else if (snap.heatseeker.active) {
+            const float k = std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f);
+            const Vec3 cool = (snap.heatseeker.target_team == Team::Orange)
+                                  ? Vec3{0.35f, 0.88f, 1.0f}
+                                  : Vec3{1.0f, 0.56f, 0.20f};
+            const Vec3 col = Vec3::Lerp(cool, Vec3{1.0f, 0.22f, 0.72f}, k);
+            SetTevTint(FloatToU8(col.x), FloatToU8(col.y), FloatToU8(col.z), 255);
+            tinted = true;
+        }
+
+        DrawMesh(snap.ball.is_beach_ball ? beach_ball_dl_ : ball_dl_, bmv, bmv);
+        if (tinted) {
+            ResetTevTint();
+        }
+
+        // Freeze 3D crystalline ice-shard cage around the ball
+        if (snap.ball.is_frozen && rumble_ice_cage_dl_.list_buf) {
+            const Quat ice_q = Quat::FromEuler(0.0f, time_sec * 0.45f, 0.20f);
+            const Mat4 ice_m4 = Mat4::FromTransform(snap.ball.pos, ice_q);
+            Mtx imodel{}, imv{};
+            Mat4ToGxMtx(ice_m4, imodel);
+            guMtxConcat(view, imodel, imv);
+            DrawMesh(rumble_ice_cage_dl_, imv, imv);
+        }
     }
 
-    // 2c. Cars (Blue vs Orange) + Distance-LOD 4 Wheels (culled behind camera!)
+    // 2c. Cars (Blue vs Orange) + Rumble Spikes + Distance-LOD 4 Wheels
     for (uint8_t i = 0; i < snap.num_cars && i < cfg::MAX_CARS; ++i) {
         const CarState& car = snap.cars[i];
         if (car.is_demolished) {
@@ -754,12 +1282,29 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
 
         const GxDisplayListMesh& body_dl =
             (car.team == Team::Blue) ? car_blue_dl_ : car_orange_dl_;
-        {
-            const Mat4 cm4 = Mat4::FromTransform(car.pos, car.orient);
-            Mtx cmodel{}, cmv{};
-            Mat4ToGxMtx(cm4, cmodel);
-            guMtxConcat(view, cmodel, cmv);
-            DrawMesh(body_dl, cmv, cmv);
+        const Mat4 cm4 = Mat4::FromTransform(car.pos, car.orient);
+        Mtx cmodel{}, cmv{};
+        Mat4ToGxMtx(cm4, cmodel);
+        guMtxConcat(view, cmodel, cmv);
+
+        bool car_tinted = false;
+        if (car.power_hitter_active) {
+            const float pulse = 0.72f + 0.28f * std::sin(time_sec * 16.0f);
+            SetTevTint(255, FloatToU8(0.42f * pulse), FloatToU8(0.88f * pulse), 255);
+            car_tinted = true;
+        } else if (car.disruptor_active) {
+            const float pulse = 0.72f + 0.28f * std::sin(time_sec * 20.0f);
+            SetTevTint(255, FloatToU8(0.38f * pulse), FloatToU8(0.20f * pulse), 255);
+            car_tinted = true;
+        }
+
+        DrawMesh(body_dl, cmv, cmv);
+        if (car_tinted) {
+            ResetTevTint();
+        }
+
+        if (car.has_spikes && rumble_spikes_dl_.list_buf) {
+            DrawMesh(rumble_spikes_dl_, cmv, cmv);
         }
 
         // Distance LOD: skip 4 wheel draw calls for cars > 3600 uu away in 3v3
@@ -791,6 +1336,9 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         }
     }
 
+    // 2d. Rumble 3D Power-Up Tools, Cables, Auras & Instant Animations
+    DrawRumbleEffects(snap, match, view, time_sec);
+
     // 3. Translucent Overlays (Shadows, Ball Ring)
     GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
     GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
@@ -798,14 +1346,29 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
     GX_SetCullMode(GX_CULL_NONE);
     GX_LoadNrmMtxImm(view, GX_PNMTX0);
     if (!hide_ball) {
+        const float ball_r = snap.ball.is_beach_ball ? (cfg::BALL_RADIUS * 1.35f) : cfg::BALL_RADIUS;
         const float h_frac = std::clamp(snap.ball.pos.z / 1600.0f, 0.0f, 1.0f);
-        const float ring_s = cfg::BALL_RADIUS * (1.05f + 0.25f * h_frac);
+        const float ring_s = ball_r * (1.05f + 0.25f * h_frac);
         const Mat4 rm4 = Mat4::FromTranslationScale({snap.ball.pos.x, snap.ball.pos.y, 4.0f}, {ring_s, ring_s, 1.0f});
         Mtx rmodel{}, rmv{};
         Mat4ToGxMtx(rm4, rmodel);
         guMtxConcat(view, rmodel, rmv);
+
+        if (snap.heatseeker.active) {
+            const float k = std::clamp(snap.heatseeker.intensity, 0.0f, 1.0f);
+            const Vec3 cool = (snap.heatseeker.target_team == Team::Orange)
+                                  ? Vec3{0.32f, 0.90f, 1.0f}
+                                  : Vec3{1.0f, 0.56f, 0.20f};
+            const Vec3 col = Vec3::Lerp(cool, Vec3{1.0f, 0.22f, 0.72f}, k);
+            SetTevTint(FloatToU8(col.x), FloatToU8(col.y), FloatToU8(col.z), 235);
+        } else if (snap.ball.is_beach_ball) {
+            SetTevTint(255, 220, 64, 235);
+        } else {
+            SetTevTint(108, 235, 255, 225);
+        }
         GX_LoadPosMtxImm(rmv, GX_PNMTX0);
         GX_CallDispList(ball_ring_dl_.list_buf, ball_ring_dl_.list_size);
+        ResetTevTint();
     }
     for (uint8_t i = 0; i < snap.num_cars && i < cfg::MAX_CARS; ++i) {
         const CarState& car = snap.cars[i];
@@ -830,12 +1393,19 @@ void GxRenderer::RenderFrame(const PhysicsSnapshot& snap,
         GX_CallDispList(shadow_disc_dl_.list_buf, shadow_disc_dl_.list_size);
     }
 
-    // 3b. Additive 3D Billboard Particles (boost flames, ball sparks, goal/demo explosions)
-    UpdateParticles(dt);
+    // 3b. Additive 3D Billboard Particles (boost flames, Heatseeker trail, ball sparks, goal/demo explosions)
+    if (!paused) {
+        UpdateParticles(dt);
+    }
     RenderParticles(cam, view);
 
-    // 4. 2D Orthographic GX HUD (Scoreboard, Clock, Phase Banners, Boost)
-    DrawHud(snap, match, human_car_id, cam.IsBallCam(), mode_label);
+    // 4. 2D Orthographic GX HUD & Menu Overlays
+    if (menu.screen != WiiMenuScreen::MainMenu) {
+        DrawHud(snap, match, human_car_id, cam.IsBallCam(), mode_label);
+    }
+    if (menu.screen != WiiMenuScreen::None) {
+        DrawMenuOverlay(menu, match, time_sec);
+    }
 
     // Re-enable Z-write & color-write, copy EFB->XFB, THEN wait for GX_DrawDone before presenting!
     GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
